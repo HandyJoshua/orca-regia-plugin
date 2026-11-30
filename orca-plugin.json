@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "regia",
   "name": "Regia",
-  "version": "0.9.0",
-  "description": "A control room for your Orca bots: what is waiting on you, the queue by priority, who is working on what, and how work flows between bots, workers and pull requests. Read-only, unless you pick a bot in the Queue's Send choices to menu: then a click on an option of a question sends your choice to that bot.",
+  "version": "0.9.1",
+  "description": "A control room for your Orca bots: what waits on you, the queue, who works on what and how work flows from bots to pull requests. An optional state file adds context window use. Read-only, unless you pick a bot to receive the answers you click. Paired Orca servers stay off until you turn them on.",
   "author": {
     "name": "cryptosecco"
   },

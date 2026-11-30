@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.1 — 2026-11-30
+
+- The description of the plugin in the marketplace has been rewritten.
+
 ## 0.9.0 — 2026-11-30
 
 This release brings fixes for Windows and Linux and support for paired Orca servers, most of them contributed by people who use Regia. Thank you to Simple-YU-268, wolverin0, pangpang778, CoolLoong and ryanlawyer.
