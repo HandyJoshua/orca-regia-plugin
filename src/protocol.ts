@@ -70,6 +70,11 @@ export type EsitoScelta =
   | { stato: 'spento' }
   | { stato: 'errore'; motivo: string }
 
+export type OffertaBot = {
+  /** Il nome del bot proposto, solo da `--name` o dal grassetto vicino a «propos…»; vuoto altrimenti. */
+  nome: string
+}
+
 export type Domanda = {
   /** L'evento della domanda: una domanda nuova è un evento nuovo. */
   evento: string
@@ -105,6 +110,14 @@ export type Bot = {
   specialita: string
   /** La sessione del bot nella sua casa, se Orca la elenca: dice se sta lavorando adesso. */
   sessione: { stato: string; da: number | null; percorso: string; terminale: string | null } | null
+  /**
+   * La Home Chat del bot come la dà `bot chats`: il suo id; se è ancora vuota (né una richiesta né una risposta); la sua
+   * ultima attività (ms; null se la CLI non la dà); e quando la si è letta (manca: non si sa). Manca del tutto se la CLI
+   * non dice quale chat è la Home.
+   */
+  chatHome?: { id: string; vuota: boolean; ultima: number | null; letta?: number }
+  /** Il percorso della casa del bot, anche quando non ha ancora una sessione aperta. */
+  casaPercorso?: string
   chat: { ultimaAttivita: number | null; ultimoDetto: string; ultimaRichiesta: string }[]
   item: {
     uid: string
@@ -112,6 +125,10 @@ export type Bot = {
     titolo: string
     stato: string
     domanda: Domanda | null
+    /** Un item che parla di una carta «Create bot», che Orca mostra solo nella chat del bot. */
+    creaBot?: OffertaBot
+    /** Il titolo della chat dell'item, solo per una voce con `creaBot`: un indizio nell'avviso. */
+    chatTitolo?: string
     consegne: { titolo: string; stato: string; inizio: number | null; fine: number | null; esito: string }[]
     ultimaAttivita: number | null
     /** Quando è nato l'item. L'ultima attività non dice l'età: un item ritoccato per riordinarlo sembrerebbe nuovo. */
@@ -192,6 +209,19 @@ export type Agente = {
   statoVecchio?: boolean
   /** La chat è stata letta da quel server abbinato. Senza: questo computer. */
   server?: string
+  /** Di una sessione di un bot, come la chiama il file di stato: è così che si riconosce la Home. L'avatar dell'Office non la porta. */
+  chat?: string
+  /**
+   * Solo sull'avatar di un bot: le sue altre sessioni che hanno il dato del contesto. `contesto`, `finestra` e
+   * `contestoPct` dell'avatar sono invece quelli della sua Home, o mancano se non si sa quale sia.
+   */
+  altreChat?: AltraChat[]
+}
+
+/** Una sessione di un bot che non è la sua Home (o che non si sa se lo sia), per leggerne la finestra a parte. */
+export type AltraChat = Pick<Agente, 'stato' | 'daSecondi' | 'da' | 'contesto' | 'finestra' | 'contestoPct' | 'terminale' | 'cartella' | 'vecchio' | 'server'> & {
+  /** Il nome della sessione nel file di stato. Vuoto: non ne ha. */
+  titolo: string
 }
 
 export type Progetto = { nome: string; schede: string[]; agenti: Agente[] }
@@ -253,6 +283,10 @@ export type VoceCoda = {
   oggi: boolean
   /** Il bot che ha questo item: è nella sua chat che si risponde. */
   bot: string
+  /** Un item che parla di una carta «Create bot», che Orca mostra solo nella chat del bot. */
+  creaBot?: OffertaBot
+  /** Il titolo della chat dell'item, solo per una voce con `creaBot`: un indizio nell'avviso. */
+  chatTitolo?: string
   /** Il server abbinato di quel bot, e quindi dell'item. Senza: questo computer. */
   server?: ServerDiBot
 }
@@ -352,10 +386,10 @@ export type Quadro = {
   /**
    * Dove va una scelta premuta nella coda: il bot scelto nel menu «Send choices to» della Queue (salvato
    * nello storage del plugin). `bot` e `id`: c'è, e il clic gli manda la scelta. `manca`: il bot scelto non
-   * è più tra i bot di Orca (il suo nome com'era). Null (nessun bot scelto, il default): il clic non manda
-   * niente, copia la risposta e apre la chat.
+   * è più tra i bot di Orca (il suo nome com'era). `suo`: al bot che ha l'item, ogni volta il suo. Null
+   * (nessun bot scelto, il default): il clic non manda niente, copia la risposta e apre la chat.
    */
-  invioScelte?: { bot: string; id: string } | { manca: string } | null
+  invioScelte?: { bot: string; id: string } | { manca: string } | { suo: true } | null
   /** La scelta del menu «Paired servers». Senza: spento, e si legge solo questo computer. */
   serverScelto?: ServerScelto
   fonti: Fonti

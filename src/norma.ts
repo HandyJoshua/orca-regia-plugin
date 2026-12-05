@@ -5,7 +5,7 @@
 // messaggio o di un prompt.
 import { EDIZIONE } from './edizione'
 import { NOME, opzioniPredefinite, type Opzioni } from './opzioni'
-import type { Agente, Attesa, Bot, Coda, Figlio, Fonti, Messaggio, Progetto, Prova, Quadro, Scheda, VoceCoda } from './protocol'
+import type { Agente, AltraChat, Attesa, Bot, Coda, Domanda, Figlio, Fonti, Messaggio, OffertaBot, Progetto, Prova, Quadro, Scheda, VoceCoda } from './protocol'
 
 type Grezzo = any
 
@@ -160,23 +160,31 @@ export function scelteVive(inviate: unknown, q: Quadro): Record<string, import('
 const ID_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /**
+ * La voce «the bot that asked» del menu «Send choices to», com'è nello storage del plugin al posto dell'id di
+ * un bot: ogni scelta va al bot che ha l'item, chiunque sia. Non è un UUID, quindi non è mai l'id di un bot.
+ */
+export const DI_CHI_CHIEDE = 'owner'
+
+/**
  * Il bot scelto nel menu «Send choices to», com'è nello storage del plugin, controllato: un id di bot (UUID)
- * e un nome corto. Qualsiasi altra cosa vale «nessun bot».
+ * e un nome corto, oppure `DI_CHI_CHIEDE`. Qualsiasi altra cosa vale «nessun bot».
  */
 export function botScelteDa(x: unknown): import('./protocol').BotScelte | null {
   if (!x || typeof x !== 'object') return null
   const { id, nome } = x as Record<string, unknown>
+  if (id === DI_CHI_CHIEDE) return { id: DI_CHI_CHIEDE, nome: '' }
   if (typeof id !== 'string' || !ID_UUID.test(id)) return null
   return { id: id.toLowerCase(), nome: typeof nome === 'string' ? corto(nome, 80) : '' }
 }
 
 /**
  * Dove va una scelta premuta nella coda, per il pannello: il bot scelto nel menu «Send choices to»,
- * ritrovato tra i bot di Orca per id; il suo nome com'era, se non c'è più; o niente (nessun bot scelto:
- * il clic copia la risposta e apre la chat).
+ * ritrovato tra i bot di Orca per id; il suo nome com'era, se non c'è più; `suo`: al bot che ha l'item, ogni
+ * volta il suo; o niente (nessun bot scelto: il clic copia la risposta e apre la chat).
  */
-export function destinoScelte(bot: Bot[], scelto: import('./protocol').BotScelte | null): { bot: string; id: string } | { manca: string } | null {
+export function destinoScelte(bot: Bot[], scelto: import('./protocol').BotScelte | null): { bot: string; id: string } | { manca: string } | { suo: true } | null {
   if (!scelto) return null
+  if (scelto.id === DI_CHI_CHIEDE) return { suo: true }
   const b = bot.find((x) => x.id.toLowerCase() === scelto.id && !x.soloMotore)
   return b ? { bot: b.nome, id: b.id } : { manca: scelto.nome || 'the chosen bot' }
 }
@@ -186,6 +194,13 @@ export const MITTENTE_SCELTE = EDIZIONE.mittente ?? 'regia'
 
 /** L'oggetto del messaggio di una scelta: testo fisso col numero dell'item. */
 export const oggettoScelta = (numero: number): string => EDIZIONE.oggettoScelta?.(numero) ?? `Regia · choice · item ${numero}`
+
+/**
+ * La chat di un item è quella di un gruppo di bot (`bot item show` → `chat.id`, «bot-group-member-…»). Orca
+ * vi accetta posta solo dai membri del gruppo, e la Regia non lo è: una scelta per quell'item va nella chat
+ * Home del bot, col numero dell'item nell'oggetto e nel corpo, invece di essere rifiutata.
+ */
+export const chatDiGruppo = (chat: unknown): boolean => /^bot-group-member-/.test(String((chat as { id?: unknown } | null)?.id ?? ''))
 
 /**
  * Il messaggio per il bot scelto nel menu «Send choices to» quando si preme un'opzione: oggetto fisso
@@ -241,6 +256,35 @@ export function normaDomanda(q: Grezzo, casa = ''): import('./protocol').Domanda
   }
 }
 
+const NOME_BOT_OFFERTA = /^[A-Za-z][A-Za-z0-9._-]{1,47}$/
+/** Il nome del bot proposto: solo da `--name <nome>` o dal grassetto subito dopo «propos…». */
+const NOME_DA_OPZIONE = /--name[\s=]+["']?([A-Za-z][A-Za-z0-9._-]{1,47})\b/
+// Tra «propos…» e il grassetto solo parole di riempimento («a new bot», «called»): i bot scrivono «open **Edit**
+// on the card» accanto all'offerta, e un grassetto qualsiasi lì vicino non è un nome. Nemmeno una di quelle parole in
+// grassetto («a **new** bot») lo è.
+const RIEMPITIVO = '(?:a|an|the|new|bot|named|called)'
+const NOME_IN_GRASSETTO = new RegExp(String.raw`\bpropos\w*[\s,:–—-]+(?:${RIEMPITIVO}[\s,:–—-]+){0,4}\*\*(?!${RIEMPITIVO}\*\*)([^*\n]{1,48})\*\*`, 'i')
+
+/**
+ * Un item `needs_you` che parla di una carta «Create bot»: Orca la disegna solo nel transcript della chat del bot, mai
+ * nella coda. Il nome proposto viene solo da `--name` o dal grassetto vicino a «propos…», e mai è il bot stesso
+ * dell'item (`suoBot`); altrimenti non c'è nome. Una domanda con le sue opzioni non è una carta.
+ */
+export function offertaCreaBot(item: Grezzo, domanda: Domanda | null, suoBot = ''): OffertaBot | null {
+  if (!item || String(item.status ?? '') !== 'needs_you') return null
+  if (domanda?.domande.some((d) => d.opzioni.length > 0)) return null
+  const testo = [item.question?.text, item.question?.gist, item.question?.ask?.context, domanda?.contesto]
+    .filter((x): x is string => typeof x === 'string' && x.length > 0)
+    .join('\n')
+  const piano = testo.replace(/[*`]/g, '')
+  const segnaleForte = /\bbot-create-offer\b|\borca(?:-ide)?\s+bot\s+create\s+--offer\b/i.test(piano)
+  const segnaleCarta = /\bcreate\s+bot\b/i.test(piano) && /\b(?:card|chat|press|click|accept|propos\w*|offer\w*|suggest\w*|spin\s+it\s+up)\b/i.test(piano)
+  if (!segnaleForte && !segnaleCarta) return null
+  // Il grassetto si cerca nel testo con gli asterischi: è quel segno che dice qual è il nome.
+  const nome = String(NOME_DA_OPZIONE.exec(testo.replace(/`/g, ''))?.[1] ?? NOME_IN_GRASSETTO.exec(testo)?.[1] ?? '').trim()
+  return { nome: NOME_BOT_OFFERTA.test(nome) && nome.toLowerCase() !== suoBot.toLowerCase() ? nome : '' }
+}
+
 const STATI: Record<string, string> = {
   working: 'al lavoro',
   blocked: 'aspetta te',
@@ -262,7 +306,18 @@ export function nomeAgente(sigla: unknown): string {
  * Quello che serve di un bot.json: chi è e che foto profilo ha scelto in Orca (`avatar`, com'è scritto lì).
  * `sua` c'è solo se l'avatar è un'immagine caricata (`upload:…`): è il file letto dalla sua casa.
  */
-export type FotoBot = { id: string; nome: string; casa: string; avatar: string; sua: FotoSua | null }
+export type FotoBot = {
+  id: string
+  nome: string
+  casa: string
+  avatar: string
+  sua: FotoSua | null
+  /**
+   * Il bot vive su un server abbinato: qui la sua casa non c'è (`casa` è vuota) e l'`avatar` è quello che
+   * l'Orca di questo computer si tiene da parte per la barra laterale. Si riconosce solo dall'id.
+   */
+  remoto?: true
+}
 /**
  * L'immagine che un bot ha caricato in Orca (`avatar.png` nella sua casa; se manca, un `pfp.*`), già
  * pronta da mostrare. `impronta` cambia quando cambia l'id in bot.json o il file; `intera`: va mostrata
@@ -289,16 +344,21 @@ export function avatarDi(avatar: unknown): Avatar | null {
   // Un'emoji: corta, con almeno una faccina o una bandiera, e senza lettere, cifre o segni da codice.
   return a.length <= 16 && /\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(a) && !/[\p{L}<>&"'`\\\s]/u.test(a) ? { tipo: 'emoji', emoji: a } : null
 }
-/** La casa di un bot tra quelle lette: per id, poi per cartella se si sa, poi per nome (quello del bot.json o quello della cartella). */
+/**
+ * La casa di un bot tra quelle lette: per id, poi per cartella se si sa, poi per nome (quello del bot.json o quello della cartella).
+ * Un bot di un server abbinato si cerca solo per id: tra le case di qui (un server che è lo stesso Orca) e tra le foto dei server.
+ */
 export function fotoDi(foto: FotoBot[], bot: { id?: string; nome: string; casa?: string | null; server?: unknown }): FotoBot | null {
   // Di un bot di un server qui non c'è la casa: un bot di questo computer con lo stesso nome non gli presta la faccia.
   if (bot.server) return (bot.id ? foto.find((f) => f.id && f.id === bot.id) : null) ?? null
+  // E un bot di un server non presta la sua a uno di questo computer che si chiama uguale.
+  const qui = foto.filter((f) => !f.remoto)
   const nome = bot.nome.toLowerCase(), casa = bot.casa?.toLowerCase()
   return (
-    (bot.id ? foto.find((f) => f.id && f.id === bot.id) : null) ??
-    (casa ? foto.find((f) => f.casa.toLowerCase() === casa) : null) ??
-    foto.find((f) => f.nome.toLowerCase() === nome) ??
-    foto.find((f) => f.casa.toLowerCase() === nome) ??
+    (bot.id ? qui.find((f) => f.id && f.id === bot.id) : null) ??
+    (casa ? qui.find((f) => f.casa.toLowerCase() === casa) : null) ??
+    qui.find((f) => f.nome.toLowerCase() === nome) ??
+    qui.find((f) => f.casa.toLowerCase() === nome) ??
     null
   )
 }
@@ -442,8 +502,8 @@ export function normaAutomazioni(lista: Grezzo[]): Quadro['automazioni'] {
 
 export type CliGrezza = {
   bots: Grezzo[]
-  /** Per id del bot. */
-  perBot: Record<string, { item?: Grezzo; lavori?: Grezzo; chat?: Grezzo }>
+  /** Per id del bot. `chatAlle`: quando `bot chats` ha risposto l'ultima volta. */
+  perBot: Record<string, { item?: Grezzo; lavori?: Grezzo; chat?: Grezzo; chatAlle?: number }>
   schede: Grezzo[]
   automazioni: Grezzo[]
   posta: Grezzo[]
@@ -530,6 +590,9 @@ export function normaCli(grezza: CliGrezza, casa = ''): ParteCli {
     for (const c of chat) chatDi.set(String(c.id), nome)
     const item = (dati.item?.items ?? []).map((i: Grezzo) => {
       const domanda = normaDomanda(i.question, casa)
+      const creaBot = offertaCreaBot(i, domanda, String(b.name ?? ''))
+      // Il titolo della chat serve solo da indizio nell'avviso «Create bot»: le altre voci non lo portano.
+      const chatTitolo = creaBot ? corto(i.chat?.title, 120, casa) : ''
       const consegne = (i.links ?? []).map((l: Grezzo) => {
         if (l.ref) consegnaDi.set(String(l.ref), { bot: nome, titolo: String(l.title ?? '') })
         return {
@@ -542,10 +605,13 @@ export function normaCli(grezza: CliGrezza, casa = ''): ParteCli {
       })
       return {
         uid: String(i.uid ?? i.number),
-        numero: Number(i.number),
+        // Un NaN, come un `undefined`, farebbe rifiutare a Orca tutto il quadro.
+        numero: Number(i.number) || 0,
         titolo: corto(i.title, 140, casa),
         stato: String(i.status ?? ''),
         domanda,
+        ...(creaBot ? { creaBot } : {}),
+        ...(chatTitolo ? { chatTitolo } : {}),
         consegne,
         ultimaAttivita: ms(i.lastActivityAt),
         nato: ms(i.createdAt)
@@ -562,6 +628,7 @@ export function normaCli(grezza: CliGrezza, casa = ''): ParteCli {
     const suo = (s: Scheda, i: number): boolean => diQui(s) && (s.bot === nome || spaziId.has(idScheda[i]) || spaziNome.has(s.nome))
     const casaBot = schede.find((s) => diQui(s) && s.progetto === 'Bots' && (s.bot === nome || s.nome === nome))
     const sessione = casaBot?.agenti[0]
+    const chatHome = chat.find((c) => c?.home === true && c.id)
     return {
       id: String(b.id),
       nome,
@@ -573,6 +640,9 @@ export function normaCli(grezza: CliGrezza, casa = ''): ParteCli {
       agente: nomeAgente(b.agent),
       specialita: corto(b.specialty, 150, casa),
       sessione: casaBot && sessione ? { stato: sessione.stato, da: sessione.da, percorso: casaBot.percorso, terminale: sessione.terminale } : null,
+      // Vuota solo se la CLI lo dice (`null` in tutti e due i campi): una che non li dà non toglie niente.
+      ...(chatHome ? { chatHome: { id: String(chatHome.id), vuota: chatHome.lastAsked === null && chatHome.lastSaid === null, ultima: ms(chatHome.lastActivityAt), ...(typeof dati.chatAlle === 'number' ? { letta: dati.chatAlle } : {}) } } : {}),
+      ...(casaBot?.percorso ? { casaPercorso: casaBot.percorso } : {}),
       chat: chat.slice(0, 1).map((c) => ({
         ultimaAttivita: ms(c.lastActivityAt),
         ultimoDetto: primaRiga(c.lastSaid, 130, casa).replace(/\*\*/g, ''),
@@ -713,6 +783,33 @@ export function schedaPer<T extends { path: string }>(schede: T[], percorso: str
     .sort((x, y) => y.path.length - x.path.length)[0]
 }
 
+/** Una cartella di Orca (`folder:<id>`) e un worktree git (`<repo>::<percorso>`), come li dà `worktree ps` in `worktreeId`. */
+const ID_CARTELLA = /^folder:[A-Za-z0-9._:-]{1,128}$/
+const ID_WORKTREE = /^[A-Za-z0-9._-]{1,128}::[^\u0000-\u001f\u007f]{1,1000}$/
+
+/** Una riga di `worktree ps` che `workspace.open` sa aprire. Resta nel worker: il pannello non riceve né `id` né `padre`. */
+export type SchedaApribile = { id: string; path: string; cartella: boolean; progetto: string; nome: string; bot: string | null; padre: string | null }
+
+/** Le righe grezze di `worktree ps` (di un posto solo) con un id che Orca sa aprire; le altre si lasciano fuori. */
+export function schedeApribili(worktrees: Grezzo[]): SchedaApribile[] {
+  return (worktrees ?? []).flatMap((w) => {
+    const id = typeof w?.worktreeId === 'string' && (ID_CARTELLA.test(w.worktreeId) || ID_WORKTREE.test(w.worktreeId)) ? w.worktreeId : ''
+    if (!id || typeof w.path !== 'string' || !w.path) return []
+    const padre = w.workspaceLineage?.parentWorkspaceKey
+    return [{ id, path: w.path, cartella: id.startsWith('folder:'), progetto: String(w.repo ?? ''), nome: String(w.displayName ?? ''), bot: typeof w.bot === 'string' ? w.bot : null, padre: typeof padre === 'string' && ID_CARTELLA.test(padre) ? padre : null }]
+  })
+}
+
+/**
+ * La cartella da aprire al posto di un worktree che Orca non apre: la casa del suo bot, se è tra le cartelle di quel
+ * posto; altrimenti la cartella genitore, solo se è anche lei una di quelle cartelle. Altrimenti nessuna.
+ */
+export function cartellaDi(riga: SchedaApribile, righe: SchedaApribile[]): SchedaApribile | null {
+  const cartelle = righe.filter((r) => r.cartella && r.id !== riga.id)
+  const casa = riga.bot ? cartelle.find((r) => r.progetto === 'Bots' && (r.bot === riga.bot || r.nome === riga.bot)) : undefined
+  return casa ?? (riga.padre ? cartelle.find((r) => r.id === riga.padre) : undefined) ?? null
+}
+
 /** La casa di un bot dentro un percorso: `~/.orca/bots/<casa>`. */
 const CASA_BOT = /\.orca\/bots\/([A-Za-z0-9][A-Za-z0-9._-]*)/
 
@@ -743,6 +840,8 @@ export function normaMotore(stato: Grezzo, bots: (string | { nome: string; casa?
       return {
         nome: nomeBot ?? corto(a.nome, 44),
         bot: Boolean(nomeBot),
+        // Di un bot il nome è il suo: quello della sessione si tiene a parte (vedi `conLaHome`).
+        ...(nomeBot ? { chat: corto(a.nome, 90, casa) } : {}),
         stato: String(a.stato ?? 'fermo'),
         dettaglio: corto(a.dettaglio, 90, casa),
         daSecondi: typeof a.fermoDaSecondi === 'number' ? a.fermoDaSecondi : null,
@@ -829,14 +928,69 @@ export function ufficioDaSchede(schede: Scheda[]): Progetto[] {
 const PESO_SESSIONE: Record<string, number> = { 'aspetta te': 0, 'al lavoro': 1, errore: 2 }
 
 /**
+ * Come si chiama la sessione della Home Chat di un bot: «Home», il titolo che le dà Orca, con due parole in più che
+ * Claude Code aggiunge quando quel nome è già preso («Home-quiet-river»). Ogni altro nome è un'altra chat.
+ */
+const NOME_HOME = /^Home(-[a-z]+-[a-z]+)?$/
+
+/** Oltre quest'età quello che `bot chats` diceva della Home non vale più: da troppo non si riesce a rileggerlo. */
+export const CHAT_VECCHIE_MS = 10 * 60_000
+/** Una Home ferma da più di così prima dell'ultima attività della chat Home è una Home di prima, rimasta viva. */
+const HOME_DI_PRIMA_MS = 2 * 60_000
+/** Per dirlo, il file di stato dev'essere scritto almeno tanto dopo quell'attività: se no può non averla ancora vista. */
+const HOME_VISTA_MS = 30_000
+
+/**
+ * Può essere la Home di adesso, una sessione che ne porta il nome? `chat`: cosa dice `bot chats` della Home; `scritto`:
+ * quando è stato scritto il file di stato, se è fresco (senza, i tempi non si confrontano). Di una Home usata: no, se
+ * è ferma da molto prima dell'ultima attività della chat. Di una ancora vuota: solo se lavora, da dopo quell'attività.
+ */
+function puoEssereLaHome(a: Agente, chat: Bot['chatHome'], scritto: number | null): boolean {
+  if (!chat) return true
+  // Chi ha un sub-agente al lavoro è vivo anche se il suo stato è «fermo» da un pezzo.
+  const lavora = a.stato === 'al lavoro' || a.stato === 'aspetta te' || a.subAttivi > 0
+  const da = scritto !== null && a.daSecondi !== null ? scritto - a.daSecondi * 1000 : null
+  // I due secondi: il file di stato conta i secondi interi.
+  if (chat.vuota) return lavora && da !== null && chat.ultima !== null && da > chat.ultima - 2000
+  if (lavora || scritto === null || da === null || chat.ultima === null) return true
+  return !(scritto - chat.ultima > HOME_VISTA_MS && chat.ultima - da > HOME_DI_PRIMA_MS)
+}
+
+/**
+ * La finestra di contesto di un bot è quella della sua Home, qualunque chat porti il suo avatar. La Home è la sola sua
+ * sessione che si chiama così e che può essere quella di adesso (`puoEssereLaHome`): se nessuna, o più d'una, non si
+ * sa quale sia, e l'avatar non porta numeri. Le altre sessioni che il dato l'hanno restano a parte, col loro nome
+ * (`altreChat`).
+ */
+function conLaHome(avatar: Agente, sessioni: Agente[], chat: Bot['chatHome'], scritto: number | null): Agente {
+  const candidate = sessioni.filter((a) => NOME_HOME.test(a.chat ?? '') && puoEssereLaHome(a, chat, scritto))
+  const home = candidate.length === 1 ? candidate[0] : null
+  // Nel quadro non va mai un `undefined`: Orca rifiuta tutta la risposta. `da` è facoltativo, e il file di stato non lo dà.
+  const altre = sessioni
+    .filter((a) => a !== home && a.contesto !== null && a.finestra !== null)
+    .map((a): AltraChat => ({ titolo: a.chat ?? '', stato: a.stato, daSecondi: a.daSecondi, da: a.da ?? null, contesto: a.contesto, finestra: a.finestra, contestoPct: a.contestoPct, terminale: a.terminale, cartella: a.cartella, ...(a.vecchio !== undefined ? { vecchio: a.vecchio } : {}), ...(a.server ? { server: a.server } : {}) }))
+  const { chat: _, ...resto } = avatar
+  return {
+    ...resto,
+    contesto: home?.contesto ?? null,
+    finestra: home?.finestra ?? null,
+    contestoPct: home?.contestoPct ?? null,
+    // Il numero di una Home non più aggiornata resta segnato anche se l'avatar è una chat che il file di stato non ha.
+    ...(home?.vecchio !== undefined ? { vecchio: home.vecchio } : {}),
+    ...(altre.length ? { altreChat: altre } : {})
+  }
+}
+
+/**
  * Nell'Office un bot è un avatar solo, comunque tante chat abbia: Orca elenca nella sua casa ogni chat, anche
  * le vecchie e quelle finite, e con una decina di bot l'Office arrivava a 65 avatar nella stanza dei bot e
  * a 74 agenti. Il bot si riconosce dall'id (per casa o per nome tra i bot noti); l'avatar è la sua chat più
  * attiva (vedi `PESO_SESSIONE`, a parità la più recente), nella stanza di quella chat, coi sub-agenti di
- * tutte. I worker dei bot non sono bot: restano agenti, uno per uno. Le attese, i figli e gli incroci si
- * calcolano prima, su tutte le sessioni, così nessuna domanda si perde.
+ * tutte. La finestra di contesto invece è sempre quella della sua Home (`conLaHome`). I worker dei bot non
+ * sono bot: restano agenti, uno per uno. Le attese, i figli e gli incroci si calcolano prima, su tutte le
+ * sessioni, così nessuna domanda si perde.
  */
-export function unAvatarPerBot(progetti: Progetto[], bot: Bot[], adesso = Date.now()): Progetto[] {
+export function unAvatarPerBot(progetti: Progetto[], bot: Bot[], adesso = Date.now(), scritto: number | null = null): Progetto[] {
   const chi = (a: Agente): string => {
     const casa = casaDa(a.cartella)
     // Solo i bot del computer su cui sta quella chat: la stessa cartella di casa può esserci qui e su un server.
@@ -848,10 +1002,13 @@ export function unAvatarPerBot(progetti: Progetto[], bot: Bot[], adesso = Date.n
   const gruppi = new Map<string, Agente[]>()
   for (const p of progetti) for (const a of p.agenti) if (a.bot) gruppi.set(chi(a), [...(gruppi.get(chi(a)) ?? []), a])
   const resta = new Map<Agente, Agente>()
-  for (const sessioni of gruppi.values()) {
+  for (const [chiave, sessioni] of gruppi) {
     const scelta = [...sessioni].sort((x, y) => (PESO_SESSIONE[x.stato] ?? 3) - (PESO_SESSIONE[y.stato] ?? 3) || quando(y) - quando(x))[0]
     const conclusi = sessioni.filter((a) => a.subConclusi !== null)
-    resta.set(scelta, sessioni.length === 1 ? scelta : { ...scelta, subAttivi: sessioni.reduce((n, a) => n + a.subAttivi, 0), subConclusi: conclusi.length ? conclusi.reduce((n, a) => n + (a.subConclusi ?? 0), 0) : null })
+    const avatar = sessioni.length === 1 ? scelta : { ...scelta, subAttivi: sessioni.reduce((n, a) => n + a.subAttivi, 0), subConclusi: conclusi.length ? conclusi.reduce((n, a) => n + (a.subConclusi ?? 0), 0) : null }
+    const chat = bot.find((b) => 'id:' + b.id === chiave)?.chatHome
+    const valida = chat && (chat.letta === undefined || adesso - chat.letta <= CHAT_VECCHIE_MS) ? chat : undefined
+    resta.set(scelta, conLaHome(avatar, sessioni, valida, scritto))
   }
   return progetti.map((p) => ({ ...p, agenti: p.agenti.flatMap((a) => (!a.bot ? [a] : resta.has(a) ? [resta.get(a)!] : [])) }))
 }
@@ -1136,6 +1293,8 @@ export function componiCoda(bot: Bot[], progetti: Progetto[], o: Opzioni = opzio
         titolo: i.titolo,
         stato: i.stato,
         domanda: i.domanda,
+        ...(i.creaBot ? { creaBot: i.creaBot } : {}),
+        ...(i.chatTitolo ? { chatTitolo: i.chatTitolo } : {}),
         da: i.ultimaAttivita,
         chi: chiLavora(i, progetti, t.progetto),
         priorita: (oggi ? 0 : t.priorita) as TitoloLetto['priorita'],
@@ -1333,12 +1492,12 @@ export function componi(x: Ingressi): Quadro {
       .filter((b, i, tutti) => tutti.findIndex((x) => (x.casa ?? x.nome).toLowerCase() === (b.casa ?? b.nome).toLowerCase()) === i)
   }
   // La foto profilo di ogni bot è quella che dice il suo bot.json, come nella barra laterale di Orca:
-  // una mascotte, un'emoji o l'immagine caricata. Del file nel quadro va solo l'impronta: l'immagine
+  // una mascotte, un'emoji o l'immagine caricata. Di un bot di un server abbinato vale quella che l'Orca di qui si tiene da parte. Del file nel quadro va solo l'impronta: l'immagine
   // il pannello la chiede a parte (regia.foto).
   if (x.foto?.length) {
     bot = bot.map((b) => {
       const f = fotoDi(x.foto!, b)
-      return { ...b, casa: b.casa ?? f?.casa ?? null, ...facciaDi(f) }
+      return { ...b, casa: b.casa ?? (f?.casa || null), ...facciaDi(f) }
     })
   }
   // Quello che del terminale sa solo la CLI: il tipo di agente e il nome della scheda.
@@ -1407,7 +1566,7 @@ export function componi(x: Ingressi): Quadro {
   // frattempo ha preso un'emoji o altri segni) o dalla cartella della sua casa.
   const veri = new Set(bot.flatMap((b) => [liscio(b.nome), liscio(b.casa ?? '')]).filter(Boolean))
   // L'Office e i suoi conteggi: un avatar per bot. Attese, coda, figli e zone sono già fatti su tutte le sessioni.
-  let ufficio = unAvatarPerBot(progetti, bot, x.adesso)
+  let ufficio = unAvatarPerBot(progetti, bot, x.adesso, motoreVivo ? motore!.aggiornato : null)
   const completo = EDIZIONE.completa?.(x, bot, ufficio)
   if (completo) ({ bot, progetti: ufficio } = completo)
   const agenti = ufficio.flatMap((p) => p.agenti)

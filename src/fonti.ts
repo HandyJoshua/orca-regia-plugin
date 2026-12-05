@@ -8,6 +8,9 @@
 // quando si preme un'opzione nella coda (`mandaScelta`), mai da soli, e mai senza un bot scelto. Nessun
 // comando scrive a un agente o a un terminale, e nessuno risponde a un item: è il bot che scrive la scelta.
 //
+// Una sola lettura fuori da lì, e solo se `bot list` dà almeno un bot su un server abbinato: il `localStorage` dell'app
+// di Orca (`depositoOrca`), per la foto profilo di quei bot, che la CLI non dà. Ne escono id, nome e avatar; niente altro.
+//
 // I server Orca abbinati sono spenti finché non si accendono dal menu «Paired servers» del pannello. Accesi, lo stesso
 // elenco di comandi va anche a loro (`--environment <nome>`): quello che riguarda un bot, letture e scelte, va al
 // computer dove quel bot vive, o non parte.
@@ -17,6 +20,7 @@ import { watch } from 'node:fs'
 import { lstat, open, readdir, readFile, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { posix, win32 } from 'node:path'
+import { botDeiServer, INIZIO_CHIAVI, soloBotDeiServer, vociDelRegistro, vociDellaTabella, type BotDiServer, type Voce } from './deposito'
 import { avatarDi, botUnici, NOME_SERVER, oggettoScelta, serverDi, serverLetto, serverNoti, type CliGrezza, type FotoBot, type FotoSua, type ServerNoto, type StatoLetto } from './norma'
 import type { SceltaInviata } from './protocol'
 
@@ -681,7 +685,8 @@ export async function leggiCliAGiri(dip: Dipendenze, percorsoOrca: string, mem: 
         const r = await prova(cosa, id, cosa === 'item' && (!prioritario || inCoda(id)), posto)
         // Letti davvero: la risposta c'è e porta il suo elenco.
         if (cosa === 'item' && Array.isArray(r?.items)) conItem.push(id)
-        perBot[id] = { ...perBot[id], ...(r === null && perBot[id]?.[cosa] !== undefined ? {} : { [cosa]: r }) }
+        // Di `bot chats` si segna quando ha risposto: i dati di prima restano, ma la loro età si vede.
+        perBot[id] = { ...perBot[id], ...(r === null && perBot[id]?.[cosa] !== undefined ? {} : { [cosa]: r }), ...(cosa === 'chat' && r !== null ? { chatAlle: adesso } : {}) }
       }
     }
   }
@@ -729,6 +734,28 @@ export async function leggiCliAGiri(dip: Dipendenze, percorsoOrca: string, mem: 
   mem.noti = noti
   mem.grezza = grezza
   return grezza
+}
+
+/**
+ * Per un clic: solo `worktree ps --environment <server>`, non un giro intero. Un server che non ha risposto da meno di un
+ * minuto non si richiede (null), come nei giri; uno che adesso non risponde diventa muto per un minuto.
+ */
+export async function leggiSchedeDi(dip: Dipendenze, percorsoOrca: string, mem: MemoriaCli, server: string): Promise<any[] | null> {
+  if (mem.muti[server] !== undefined && dip.adesso() - mem.muti[server] < RIPROVA_SERVER_MS) return null
+  const tutti = eseguibiliCli(percorsoOrca, dip.casa, dip.posto)
+  let errore: unknown = null
+  for (const e of mem.buono && tutti.includes(mem.buono) ? [mem.buono] : tutti) {
+    try {
+      const r = await comando(dip, [e], 'schede', undefined, undefined, server)
+      return Array.isArray(r?.[CAMPO.schede]) ? r[CAMPO.schede] : []
+    } catch (x) {
+      errore = x
+      // Una risposta o una scadenza: un altro eseguibile non risponderebbe meglio, e il clic non aspetta una scadenza per ognuno.
+      if ((x as { rifiutato?: boolean })?.rifiutato !== undefined || fermatoDallaScadenza(x)) break
+    }
+  }
+  if (!(errore as { rifiutato?: boolean })?.rifiutato) mem.muti[server] = dip.adesso()
+  return null
 }
 
 /** Quanti comandi ha la rotazione, con questi bot e questi posti (questa macchina più i server): serve a spartirli tra i giri. */
@@ -845,6 +872,95 @@ export async function leggiFoto(dip: Dipendenze, cartella = CASE_BOT, prima: Fot
     const sua =
       radiceVera && scelta?.tipo === 'caricata' ? await leggiPfp(dip, radiceVera, casa, scelta.chiave, gia.get(casa) ?? null) : scelta?.tipo === 'mascotte' && !EDIZIONE.mascotteNelPannello ? await leggiMascotta(dip, scelta.id, gia.get(casa) ?? null, mascotte) : null
     foto.push({ id: String(bot.id ?? ''), nome: String(bot.name ?? casa), casa, avatar, sua })
+  }
+  return foto
+}
+
+/**
+ * Dove l'app di Orca tiene il suo `localStorage` (la cartella dei dati dell'app, poi `Local Storage/leveldb`):
+ * su macOS sotto `Library/Application Support`, su Windows sotto `%APPDATA%`, altrove sotto `$XDG_CONFIG_HOME`
+ * o `~/.config`. Se la cartella non c'è (un'altra versione, un'Orca installata altrove) non si legge niente.
+ */
+export function depositoOrca(casa: string, posto: Posto = postoVero()): string {
+  if (posto.sistema === 'win32') return `${envPerLaCli(posto.ambiente, casa, 'win32').APPDATA}\\orca\\Local Storage\\leveldb`
+  if (posto.sistema === 'darwin') return `${casa}/Library/Application Support/orca/Local Storage/leveldb`
+  return `${posto.ambiente.XDG_CONFIG_HOME?.trim() || `${casa}/.config`}/orca/Local Storage/leveldb`
+}
+/** I file del deposito: il registro delle scritture e le tabelle, col nome che dà loro LevelDB. Nessun altro si apre. */
+const FILE_DEPOSITO = /^\d{6}\.(log|ldb)$/
+/** Un file del deposito più grande non viene letto, e se ne guardano al massimo questi (i più nuovi). */
+export const MASSIMO_DEPOSITO = 8 * 1024 * 1024
+const MASSIMO_FILE_DEPOSITO = 24
+/**
+ * Quello che si ricorda del deposito tra un giro e l'altro: com'erano i file (nome, misura, data) e cosa
+ * davano. Se non sono cambiati non si rilegge niente; una tabella non cambia mai, e si legge una volta sola.
+ */
+export type MemoriaDeposito = { impronta: string; bot: BotDiServer[]; tabelle: Map<string, Voce[]> }
+export const memoriaDeposito = (): MemoriaDeposito => ({ impronta: '', bot: [], tabelle: new Map() })
+
+/**
+ * I bot dei server abbinati come li tiene da parte l'Orca di questo computer per la sua barra laterale
+ * (`orca.bots.pairedHostList…` nel suo `localStorage`): è il solo posto, qui, dove c'è la loro foto profilo.
+ * `bot list` li elenca senza, e la CLI non ha un comando che la dia. Sola lettura, dai byte dei file: il
+ * deposito non si apre come lo apre Orca, non si blocca e non si copia. Dai file escono solo quegli elenchi,
+ * e da ogni elenco id, nome e avatar. La cartella che non c'è è un errore (chi chiama resta con quello che
+ * aveva); un file che non si legge in questo giro lascia l'elenco di prima, e al giro dopo si riprova.
+ */
+export async function leggiBotDeiServer(dip: Dipendenze, mem: MemoriaDeposito, cartella = depositoOrca(dip.casa, dip.posto)): Promise<BotDiServer[]> {
+  const nomi = (await dip.elenca(cartella)).filter((n) => FILE_DEPOSITO.test(n)).sort().slice(-MASSIMO_FILE_DEPOSITO)
+  const file: { nome: string; chiave: string }[] = []
+  for (const nome of nomi) {
+    try {
+      const s = await dip.stato(`${cartella}/${nome}`)
+      if (s.file && s.byte > 0 && s.byte <= MASSIMO_DEPOSITO) file.push({ nome, chiave: `${nome}:${s.byte}:${s.modificato}` })
+    } catch {
+      // Sparito tra l'elenco e lo sguardo: LevelDB ha appena riordinato i suoi file.
+    }
+  }
+  const impronta = file.map((f) => f.chiave).join('|')
+  if (impronta === mem.impronta) return mem.bot
+  const voci: Voce[] = []
+  const tabelle = new Map<string, Voce[]>()
+  let intero = true
+  for (const f of file) {
+    const tabella = f.nome.endsWith('.ldb')
+    let sue = tabella ? mem.tabelle.get(f.chiave) : undefined
+    if (!sue) {
+      try {
+        const byte = await dip.leggiByte(`${cartella}/${f.nome}`, MASSIMO_DEPOSITO)
+        sue = soloBotDeiServer(tabella ? vociDellaTabella(byte, INIZIO_CHIAVI) : vociDelRegistro(byte, INIZIO_CHIAVI))
+      } catch {
+        intero = false
+        continue
+      }
+    }
+    if (tabella) tabelle.set(f.chiave, sue)
+    voci.push(...sue)
+  }
+  mem.tabelle = tabelle
+  if (!intero) return mem.bot
+  mem.impronta = impronta
+  mem.bot = botDeiServer(voci)
+  return mem.bot
+}
+
+/**
+ * La foto profilo dei bot che vivono su un server abbinato, con la stessa regola di quelli di qui (vedi
+ * leggiFoto): un'emoji non fa leggere altro, una mascotte si legge dall'app di Orca di questa macchina.
+ * Un'immagine caricata (`upload:…`) sta nella casa del bot, sul suo computer, e qui non arriva: quel bot
+ * resta con l'icona disegnata. `ids` sono i bot che `bot list` dà su un server: degli altri non esce niente.
+ * `prima`: le foto del giro prima, per non rileggere una mascotte che non è cambiata.
+ */
+export async function leggiFotoDeiServer(dip: Dipendenze, ids: string[], prima: FotoBot[], mem: MemoriaDeposito, mascotte: readonly string[] = MASCOTTE_ORCA, cartella?: string): Promise<FotoBot[]> {
+  const voluti = new Map(ids.map((id) => [id.toLowerCase(), id]))
+  const gia = new Map(prima.map((f) => [f.id, f.sua]))
+  const foto: FotoBot[] = []
+  for (const b of await leggiBotDeiServer(dip, mem, cartella)) {
+    const id = voluti.get(b.id)
+    if (!id) continue
+    const scelta = avatarDi(b.avatar)
+    const sua = scelta?.tipo === 'mascotte' && !EDIZIONE.mascotteNelPannello ? await leggiMascotta(dip, scelta.id, gia.get(id) ?? null, mascotte) : null
+    foto.push({ id, nome: b.nome, casa: '', avatar: b.avatar, sua, remoto: true })
   }
   return foto
 }

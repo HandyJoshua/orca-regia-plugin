@@ -7,9 +7,9 @@
 import { EDIZIONE } from './edizione.js'
 import { T } from './testi.js'
 
-let azApri, chatDi, chiaveIcona, comeSiLegge, dici, durata, e, fa, fornitoreDi, gettoni, gruppiTabellone, info, oraDi, plurale, ritratto, suaDi
+let azApri, chiaveIcona, comeSiLegge, dici, durata, e, fa, fornitoreDi, gettoni, gruppiTabellone, info, oraDi, plurale, ritratto, suaDi, versoAgente
 export function usa(attrezzi) {
-  ;({ azApri, chatDi, chiaveIcona, comeSiLegge, dici, durata, e, fa, fornitoreDi, gettoni, gruppiTabellone, info, oraDi, plurale, ritratto, suaDi } = attrezzi)
+  ;({ azApri, chiaveIcona, comeSiLegge, dici, durata, e, fa, fornitoreDi, gettoni, gruppiTabellone, info, oraDi, plurale, ritratto, suaDi, versoAgente } = attrezzi)
 }
 const ALTRO = EDIZIONE.contesto || {}
 
@@ -19,8 +19,8 @@ export const pctContesto = (a) => {
   if (typeof a.contesto === 'number' && a.contesto > 0 && typeof a.finestra === 'number' && a.finestra > 0) return (100 * a.contesto) / a.finestra
   return typeof a.contestoPct === 'number' && Number.isFinite(a.contestoPct) ? a.contestoPct : null
 }
-/** C'è qualcosa da disegnare? Senza un dato, niente scheda, niente numeri e nessuno spazio in più nella mappa. */
-export const presente = (q) => Boolean(ALTRO.sempre) || q.progetti.some((p) => p.agenti.some((a) => pctContesto(a) !== null))
+/** C'è qualcosa da leggere? Senza un dato, niente scheda e niente numeri. Conta anche quello di un'altra chat di un bot. */
+export const presente = (q) => Boolean(ALTRO.sempre) || q.progetti.some((p) => p.agenti.some((a) => pctContesto(a) !== null || (a.altreChat || []).some((c) => pctContesto(c) !== null)))
 /** Lo stesso, per le stanze della mappa. */
 export const nelleStanze = (stanze) => Boolean(ALTRO.sempre) || stanze.some((s) => s.agenti.some((a) => pctContesto(a) !== null))
 /**
@@ -51,7 +51,7 @@ export function ctxDi(a) {
   const c = bordoContesto(pctContesto(a))
   return c ? { ...c, vecchio: a.vecchio !== undefined } : null
 }
-const dettoCtx = (a) => (a.contesto && a.finestra ? T.stat.contextUsed(gettoni(a.contesto), gettoni(a.finestra)) : T.contesto.used)
+const dettoCtx = (a) => (typeof a.contesto === 'number' && a.finestra ? T.stat.contextUsed(gettoni(a.contesto), gettoni(a.finestra)) : T.contesto.used)
 /** Il numero piccolo sotto il nome, a cifre allineate, nel colore della soglia. Niente se il dato manca. */
 export function numeroCtx(a, tag = 'span') {
   const c = ctxDi(a)
@@ -79,8 +79,13 @@ export const numeroAvatar = (ctx, x, y) => `<text class="pct k-${ctx.tono}${ctx.
 export const riga1 = (ctx, a = null) => T.contesto.hover(ctx.numero, a && a.finestra ? gettoni(a.finestra) : '')
 
 // ---------- il tabellone ----------
+/**
+ * Le altre chat di un bot, quelle che non sono la sua Home: una riga a testa, col loro nome, e di chi sono (`di`).
+ * Non sono un bot (`bot`): senza la sua foto non passano per lui, che porta il numero della Home.
+ */
+const altreChat = (tutti) => tutti.flatMap((a) => (a.altreChat || []).map((c, i) => ({ ...c, nome: c.titolo || T.contesto.untitled, di: a.nome, bot: false, progetto: a.progetto, chiave: `${a.chiave}/chat:${i}` })))
 /** Chi si conta. */
-const chiSiConta = (q, tutti) => [...tutti, ...(ALTRO.inPiu ? ALTRO.inPiu(q, tutti) : [])]
+const chiSiConta = (q, tutti) => [...tutti, ...altreChat(tutti), ...(ALTRO.inPiu ? ALTRO.inPiu(q, tutti) : [])]
 /** I gruppi del tabellone: chi è dal 60% in su, dal più pieno. Chi non ha il dato non si conta. */
 export function gruppi(q, tutti) {
   const pieni = chiSiConta(q, tutti).map((a) => ({ ...a, ctx: ctxDi(a) })).filter((a) => a.ctx && a.ctx.numero >= 60).sort((x, y) => y.ctx.tratto - x.ctx.tratto || y.ctx.numero - x.ctx.numero)
@@ -114,7 +119,7 @@ export function elenco(q, v, quanti) {
   const riga = (a) => {
     const f = a.bot ? fotoBot.get(a.nome.toLowerCase()) : null
     const faccia = a.bot ? ritratto({ nome: a.nome, bot: true, ico: f ? f.ico : a.nome, foto: f ? f.foto : null, sua: f ? f.sua : null, emoji: f ? f.emoji : null }) : QUADRATO
-    return `<li><button type="button" class="chi-r ctx-r k-${a.ctx.tono}" data-vista="contesto" data-k="ctx:${e(a.chiave)}" title="${e(T.contesto.seeIn(dettoCtx(a)))}">${faccia}<span class="chi-nome taglia">${e(a.nome)}</span><span class="chi-dove"><b class="num">${a.ctx.numero}%</b> · ${e(dici(a.stato))}${a.ctx.vecchio ? ` · ${T.fermo.notUpdated}` : ''}</span></button></li>`
+    return `<li><button type="button" class="chi-r ctx-r k-${a.ctx.tono}" data-vista="contesto" data-k="ctx:${e(a.chiave)}" title="${e(T.contesto.seeIn(dettoCtx(a)))}">${faccia}<span class="chi-nome taglia">${e(a.nome)}</span><span class="chi-dove"><b class="num">${a.ctx.numero}%</b>${a.di ? ` · ${e(T.contesto.otherChat(a.di))}` : ''} · ${e(dici(a.stato))}${a.ctx.vecchio ? ` · ${T.fermo.notUpdated}` : ''}</span></button></li>`
   }
   const resto = v.lista.length - quanti
   return `<div class="tab-chi ${v.classe.split(' ')[0]}" id="tab-chi" role="group" aria-label="${e(v.dice)}"><p class="tab-chi-t"><span>${e(v.dice)}</span><button type="button" class="collega" data-vista="contesto" data-k="chi:contesto">${T.contesto.showIn}</button></p><ul>${v.lista.slice(0, quanti).map(riga).join('')}</ul>${resto > 0 ? `<p class="muto">${T.contesto.more(resto)}</p>` : ''}</div>`
@@ -142,22 +147,26 @@ export function righeContesto(q, ora) {
   const con = righe.filter((r) => r.ctx).sort((x, y) => y.ctx.tratto - x.ctx.tratto || y.ctx.numero - x.ctx.numero || x.a.nome.localeCompare(y.a.nome))
   const inUfficio = new Set(g.tutti.filter((a) => a.bot).map((a) => a.nome.toLowerCase()))
   const senza = [
-    ...righe.filter((r) => !r.ctx).map((r) => ({ ...r, perche: q.fonti.motore.spento ? T.contesto.why.noFile : r.a.vecchio !== undefined || !q.fonti.motore.ok ? T.contesto.why.stopped : fornitoreDi(r.a) === 'claude' ? T.contesto.why.notYet : T.contesto.why.unknown })),
+    ...righe.filter((r) => !r.ctx).map((r) => ({ ...r, perche: q.fonti.motore.spento ? T.contesto.why.noFile : r.a.vecchio !== undefined || !q.fonti.motore.ok ? T.contesto.why.stopped : r.a.altreChat ? T.contesto.why.noHome : fornitoreDi(r.a) === 'claude' ? T.contesto.why.notYet : T.contesto.why.unknown })),
     ...q.bot.filter((b) => !inUfficio.has(b.nome.toLowerCase()) && !(ALTRO.diBot && ALTRO.diBot(b) !== null)).map((b) => ({ a: { nome: b.nome, bot: true, stato: 'fermo', senzaSessione: true }, ctx: null, stato: { fase: '', testo: '' }, perche: T.contesto.why.noSession }))
   ]
   return { con, senza }
 }
 export function contesto(q, ora) {
   const { con, senza } = righeContesto(q, ora)
-  const fotoBot = new Map(q.bot.map((b) => [b.nome.toLowerCase(), { ico: chiaveIcona(b), foto: b.foto, sua: suaDi(b), emoji: b.emoji ?? null, chat: chatDi(b) }]))
+  const fotoBot = new Map(q.bot.map((b) => [b.nome.toLowerCase(), { ico: chiaveIcona(b), foto: b.foto, sua: suaDi(b), emoji: b.emoji ?? null, diBot: b }]))
   const faccia = (a) => {
     const f = a.bot ? fotoBot.get(a.nome.toLowerCase()) : null
     return a.bot ? ritratto({ nome: a.nome, bot: true, ico: f ? f.ico : a.nome, foto: f ? f.foto : null, sua: f ? f.sua : null, emoji: f ? f.emoji : null }) : QUADRATO
   }
-  const bersaglioDi = (a) => (a.bot && fotoBot.get(a.nome.toLowerCase())?.chat) || { percorso: a.cartella, terminale: a.terminale, server: a.server }
-  const dove = (a) => (a.bot ? T.bot.tag : a.progetto || T.ufficio.agent)
+  const bersaglioDi = (a) => versoAgente(a, a.bot ? fotoBot.get(a.nome.toLowerCase())?.diBot : null)
+  const dove = (a) => (a.di ? T.contesto.otherChat(a.di) : a.bot ? T.bot.tag : a.progetto || T.ufficio.agent)
+  // Un'altra chat di un bot, senza un terminale, si apre dalla sua cartella.
+  const clic = (a) => (a.bot ? T.contesto.clickChat : a.di && !a.terminale ? T.contesto.clickOther : T.contesto.clickTerminal)
+  // Di un'altra chat di un bot si dice per prima cosa di chi è.
+  const fa = (a, stato) => (a.di ? `${T.contesto.otherChat(a.di)} · ${stato.testo}` : stato.testo)
   const riga = ({ a, ctx, stato }) =>
-    `<li><button type="button" class="fin k-${ctx.tono}${ctx.vecchio ? ' vecchio' : ''}${stato.fase ? ' in-ciclo' : ''}" data-k="fin:${e(a.chiave)}"${azApri(bersaglioDi(a))}${info(`${a.nome} · ${dove(a)}`, dettoCtx(a), stato.testo, ALTRO.misurato ? ALTRO.misurato(a, oraDi) : '', ctx.vecchio ? T.contesto.stoppedSince(oraDi(a.vecchio)) : '', a.bot ? T.contesto.clickChat : T.contesto.clickTerminal)}>${faccia(a)}<span class="fin-n taglia">${e(a.nome)}</span>${barraSoglie(ctx)}<b class="fin-p num">${ctx.numero}%</b><span class="fin-s taglia">${e(stato.testo)}${ctx.vecchio ? ` · ${T.fermo.notUpdated}` : ''}</span></button></li>`
+    `<li><button type="button" class="fin k-${ctx.tono}${ctx.vecchio ? ' vecchio' : ''}${stato.fase ? ' in-ciclo' : ''}" data-k="fin:${e(a.chiave)}"${azApri(bersaglioDi(a))}${info(`${a.nome} · ${dove(a)}`, dettoCtx(a), stato.testo, ALTRO.misurato ? ALTRO.misurato(a, oraDi) : '', ctx.vecchio ? T.contesto.stoppedSince(oraDi(a.vecchio)) : '', clic(a))}>${faccia(a)}<span class="fin-n taglia">${e(a.nome)}</span>${barraSoglie(ctx)}<b class="fin-p num">${ctx.numero}%</b><span class="fin-s taglia">${e(fa(a, stato))}${ctx.vecchio ? ` · ${T.fermo.notUpdated}` : ''}</span></button></li>`
   const rigaSenza = ({ a, perche }) =>
     `<li><div class="fin senza"${info(`${a.nome} · ${dove(a)}`, T.contesto.noDataHover(perche))}>${faccia(a)}<span class="fin-n taglia">${e(a.nome)}</span><span class="fin-vuota" aria-hidden="true"></span><b class="fin-p num" aria-label="${T.contesto.noDataAria}">—</b><span class="fin-s taglia">${e(perche)}</span></div></li>`
   const pieni = con.filter((r) => r.ctx.numero >= 60).length

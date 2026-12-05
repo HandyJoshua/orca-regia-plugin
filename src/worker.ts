@@ -1,5 +1,5 @@
 // Il worker del plugin. Tiene il quadro aggiornato in tempo reale: giri di lettura che non si
-// sovrappongono, fatti partire dal tempo, dagli eventi di Orca e dai file che cambiano; a ogni giro
+// sovrappongono, fatti partire dal tempo e dai file che cambiano (un evento di Orca non ne aggiunge); a ogni giro
 // avvisa il pannello, aggiorna la voce nella barra di stato e avvisa quando qualcosa di nuovo aspetta una risposta.
 //
 // In lettura, con tre eccezioni volute: portare Orca su una scheda o un terminale (workspace:write),
@@ -10,8 +10,8 @@
 // I server Orca abbinati si leggono solo se nel menu «Paired servers» del pannello se ne sceglie uno, o tutti. Quello
 // che riguarda un bot di un server (la domanda riletta, la scelta mandata, la scheda aperta) va a quel server, o niente.
 import type { OrcaWorkerApi } from 'orca/worker'
-import { CASE_BOT, comandiARotazione, dipendenzeVere, eseguibileBuono, espandi, FILE_DI_CASA, ID_BOT, leggiCliAGiri, leggiFoto, leggiItem, leggiMotore, leggiRegistro, leggiSandbox, mandaScelta, memoriaCli, SANDBOX, FORSE, type Dipendenze, type Presa } from './fonti'
-import { attesaNuove, botScelteDa, chiaveScelta, componi, corto, destinoScelte, fotoDi, messaggioScelta, NOME_SERVER, normaCli, normaDomanda, normaMotore, normaSandbox, orchestratoreTra, proveFinite, quesitiDi, richiestaScelta, schedaPer, scelteVive, serverLetto, serverSceltoDa, testoAvviso, voceBarra, type FotoBot, type ParteCli } from './norma'
+import { CASE_BOT, comandiARotazione, dipendenzeVere, eseguibileBuono, espandi, FILE_DI_CASA, ID_BOT, leggiCliAGiri, leggiFoto, leggiFotoDeiServer, leggiItem, leggiMotore, leggiRegistro, leggiSandbox, leggiSchedeDi, mandaScelta, memoriaCli, memoriaDeposito, SANDBOX, FORSE, type Dipendenze, type Presa } from './fonti'
+import { attesaNuove, botScelteDa, chatDiGruppo, chiaveScelta, DI_CHI_CHIEDE, componi, corto, destinoScelte, fotoDi, messaggioScelta, NOME_SERVER, normaCli, normaDomanda, normaMotore, normaSandbox, orchestratoreTra, proveFinite, quesitiDi, richiestaScelta, schedaPer, schedeApribili, cartellaDi, scelteVive, serverLetto, serverSceltoDa, testoAvviso, voceBarra, type FotoBot, type ParteCli } from './norma'
 import { EDIZIONE } from './edizione'
 import { impostazioniDa, NOME, type Impostazioni } from './opzioni'
 import type { Bersaglio, BotScelte, EsitoScelta, Prova, Quadro, SceltaInviata, ServerDiBot, ServerScelto } from './protocol'
@@ -23,11 +23,19 @@ const COMANDO = EDIZIONE.comando ?? 'show'
 const CHIAVI: readonly string[] = EDIZIONE.chiavi ?? ['queueBot', 'titleFormat', 'laneOrder', 'animations', 'refreshSeconds', 'notifications', 'expectedBots', 'stateFile', 'orcaCli']
 const PRIMO_GIRO_MS = 1500
 /**
- * Ogni quanto parte un giro sulla CLI. In ogni giro ci sono sempre la coda dell'orchestratore, gli stati
+ * La pausa dalla fine di un giro sulla CLI al successivo. In ogni giro ci sono sempre la coda dell'orchestratore, gli stati
  * degli agenti e la posta; il resto (item, lavori e chat degli altri bot, automazioni) va a rotazione, e
  * l'impostazione «refreshSeconds» dice in quanto tempo la rotazione fa il giro completo.
  */
 export const GIRO_CLI_MS = 4000
+/**
+ * Senza un pannello aperto il worker va a riposo: il giro sulla CLI parte una volta al minuto, e gli eventi di
+ * Orca non ne fanno partire altri. La barra di stato e gli avvisi restano vivi, solo più lenti. Il pannello si
+ * sente da quello che chiede: a ogni giro il worker lo avvisa (`regia.cambiato`) e lui rilegge il quadro.
+ */
+export const GIRO_A_RIPOSO_MS = 60_000
+/** Se dall'inizio del giro prima, e ancora da così, nessun pannello ha chiesto niente, non ce n'è uno aperto. */
+const PANNELLO_VIVO_MS = 15_000
 /** Dopo un evento di Orca o un file che cambia si aspetta un attimo, per prenderne più d'uno insieme. */
 const DOPO_EVENTO_MS = 400
 /** Mai due giri più vicini di così, nemmeno sotto una raffica di eventi. */
@@ -58,6 +66,9 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
   let scadenza = Infinity
   let ultimoGiro = -Infinity
   let ultimoCli = -Infinity
+  // L'ultima richiesta di un pannello, e se il worker è a riposo perché nessun pannello è aperto.
+  let ultimoPannello = -Infinity
+  let riposo = false
   let viva = true
   // Cosa deve fare il prossimo giro: i file locali (Motore, case dei bot) si rileggono sempre, la CLI solo
   // se `cli`, e tutta insieme se `tutto` (il primo giro, e quando si preme «refresh»).
@@ -74,6 +85,9 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
   let workspaces: any[] | null = null
   // Le foto profilo dei bot: restano le ultime lette se una lettura fallisce.
   let foto: FotoBot[] = []
+  // Quelle dei bot che vivono su un server abbinato, da quello che l'Orca di qui si tiene da parte.
+  let fotoServer: FotoBot[] = []
+  const deposito = memoriaDeposito()
   // La sandbox degli audit: le prove vive e quelle appena finite. Null: su questa macchina non c'è.
   let sandbox: { prove: Prova[] } | null = null
   let barra = ''
@@ -117,7 +131,7 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
    * I file che cambiano fanno partire un giro, senza aspettare il tempo: il file di stato facoltativo
    * (solo se le impostazioni ne indicano uno), la cartella delle case dei bot (un bot nuovo) e, in ogni casa, bot.json, avatar.png e pfp.*. Si guarda
    * e basta; a ogni giro l'elenco si riallinea (case nuove, file di stato cambiato o tolto, sguardi persi).
-   * Se uno sguardo perde un cambio c'è la rete di sicurezza: ogni giro a tempo (4 secondi) rilegge il
+   * Se uno sguardo perde un cambio c'è la rete di sicurezza: ogni giro a tempo (4 secondi dopo il precedente, un minuto a riposo) rilegge il
    * bot.json di ogni bot e riguarda misura e data della sua immagine, sguardi o no.
    */
   function guarda(percorsoStato: string): void {
@@ -194,15 +208,26 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
         cli = { parte: normaCli(grezza, dip.casa), quando: adesso, errore: null }
       } catch (e) {
         cli = { ...cli, errore: messaggio(e) }
+      } finally {
+        // La pausa si misura dalla FINE del giro: un giro più lungo di GIRO_CLI_MS non riparte subito.
+        ultimoCli = dip.adesso()
       }
     }
 
-    // La rete di sicurezza delle foto: a ogni giro, quindi almeno ogni 4 secondi, si rilegge il bot.json
+    // La rete di sicurezza delle foto: a ogni giro, quindi anche in quelli a tempo (4 secondi dopo il precedente, un minuto a riposo), si rilegge il bot.json
     // di ogni bot (è lui che comanda) e si riguardano misura e data della sua immagine.
     try {
       foto = await leggiFoto(dip, undefined, foto)
     } catch {
       // Le case dei bot non si leggono: restano le foto di prima, o le icone disegnate.
+    }
+    // Un bot di un server abbinato qui non ha una casa: la sua foto è nell'elenco che l'Orca di questo computer si tiene
+    // per la barra laterale. Si legge solo se `bot list` ne dà almeno uno; senza, fuori dalle case dei bot non si apre niente.
+    try {
+      const remoti = (cli.parte?.bot ?? []).filter((b) => b.server).map((b) => b.id)
+      fotoServer = remoti.length ? await leggiFotoDeiServer(dip, remoti, fotoServer, deposito) : []
+    } catch {
+      // Il deposito di Orca non c'è o non si legge: restano le foto di prima, o le icone disegnate.
     }
 
     // La sandbox: i file di stato delle prove in corso, in sola lettura. Una prova che c'era e non c'è più
@@ -248,7 +273,7 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
 
     const automazioni = cli.parte ? null : ((await EDIZIONE.automazioni?.(orca)) ?? null)
 
-    const nuovo = componi({ ...inPiu, adesso, cli, motore, motoreSpento: !percorsoStato, api: { workspaces, automazioni }, botInArrivo: imp.botAttesi, foto, casa: dip.casa, opzioni: imp, fermo: !imp.animazioni, sandbox })
+    const nuovo = componi({ ...inPiu, adesso, cli, motore, motoreSpento: !percorsoStato, api: { workspaces, automazioni }, botInArrivo: imp.botAttesi, foto: [...foto, ...fotoServer], casa: dip.casa, opzioni: imp, fermo: !imp.animazioni, sandbox })
     if (!EDIZIONE.scelteAllaCoda) nuovo.invioScelte = destinoScelte(nuovo.bot, await caricaBotScelte())
     if (server) nuovo.serverScelto = server
     nuovo.scelte = await scelteDel(nuovo, conCli && !cli.errore && !cli.parte?.parziale && codaLetta(nuovo, imp), adesso)
@@ -312,16 +337,18 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
   }
 
   /**
-   * Il menu «Send choices to» del pannello: `bot` è l'id di uno dei bot di Orca, o vuoto per nessuno. Si
-   * salva nello storage del plugin e vale da subito; non manda niente. Un id che non è di un bot si rifiuta.
+   * Il menu «Send choices to» del pannello: `bot` è l'id di uno dei bot di Orca, `DI_CHI_CHIEDE` per il bot
+   * che ha l'item, o vuoto per nessuno. Si salva nello storage del plugin e vale da subito; non manda niente.
+   * Un id che non è di un bot si rifiuta.
    */
   async function sceglieBot(chiesta: unknown): Promise<{ invioScelte: Quadro['invioScelte'] } | { errore: string }> {
     const id = chiesta && typeof chiesta === 'object' && typeof (chiesta as any).bot === 'string' ? String((chiesta as any).bot).toLowerCase() : null
     if (id === null) return { errore: 'The panel sent an invalid choice of bot: nothing changed.' }
     const q = quadro ?? (await aggiorna())
-    const b = id ? q.bot.find((x) => x.id.toLowerCase() === id && !x.soloMotore && ID_BOT.test(x.id)) : null
-    if (id && !b) return { errore: 'That is not one of Orca\'s bots: nothing changed.' }
-    const nuovo: BotScelte | null = b ? { id: b.id.toLowerCase(), nome: corto(b.nome, 80) } : null
+    const suo = id === DI_CHI_CHIEDE
+    const b = id && !suo ? q.bot.find((x) => x.id.toLowerCase() === id && !x.soloMotore && ID_BOT.test(x.id)) : null
+    if (id && !suo && !b) return { errore: 'That is not one of Orca\'s bots: nothing changed.' }
+    const nuovo: BotScelte | null = suo ? { id: DI_CHI_CHIEDE, nome: '' } : b ? { id: b.id.toLowerCase(), nome: corto(b.nome, 80) } : null
     try {
       await orca.storage.set(CHIAVE_BOT, nuovo)
     } catch (e) {
@@ -329,7 +356,7 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
     }
     botScelte = nuovo
     q.invioScelte = destinoScelte(q.bot, nuovo)
-    orca.log(nuovo ? `choices now go to ${nuovo.nome}` : 'choices are no longer sent')
+    orca.log(suo ? 'choices now go to the bot that asked' : nuovo ? `choices now go to ${nuovo.nome}` : 'choices are no longer sent')
     orca.panels.post('regia.cambiato', { quando: q.quando })
     return { invioScelte: q.invioScelte }
   }
@@ -528,10 +555,14 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
   const dettoComputer = (server: ServerDiBot | undefined): string => (server ? `the paired server “${server.nome}”` : 'this computer')
 
   async function invia(q: Quadro, imp: Impostazioni, scelto: BotScelte, voce: Quadro['coda']['voci'][number], qi: number, oi: number, chiave: string): Promise<EsitoScelta> {
-    // Chi riceve: il bot del menu, per id. Chi ha l'item: il bot della voce.
-    const destino = q.bot.find((b) => b.id.toLowerCase() === scelto.id && !b.soloMotore)
-    if (!destino || !ID_BOT.test(destino.id)) return { stato: 'errore', motivo: EDIZIONE.scelteAllaCoda ? `Cannot find ${scelto.nome} among Orca's bots: nothing was sent.` : `“${scelto.nome || 'The chosen bot'}” (Send choices to) is no longer one of Orca's bots: nothing was sent.` }
+    // Chi riceve: il bot del menu, per id, o con «the bot that asked» quello della voce. Chi ha l'item: il bot della voce.
     const suo = q.bot.find((b) => b.nome === voce.bot && (b.server?.via ?? '') === (voce.server?.via ?? ''))
+    const alSuo = scelto.id === DI_CHI_CHIEDE
+    // Con la coda di un bot solo le voci non dicono di chi sono: sono del bot della coda, su questo computer.
+    const chiHa = voce.bot ? suo : q.bot.find((b) => b.nome === q.coda.bot && !b.server)
+    if (alSuo && (!chiHa || chiHa.soloMotore || !ID_BOT.test(chiHa.id))) return { stato: 'errore', motivo: `Cannot find “${voce.bot || q.coda.bot || 'the bot that asked'}” among Orca's bots: nothing was sent.` }
+    const destino = alSuo ? chiHa : q.bot.find((b) => b.id.toLowerCase() === scelto.id && !b.soloMotore)
+    if (!destino || !ID_BOT.test(destino.id)) return { stato: 'errore', motivo: EDIZIONE.scelteAllaCoda ? `Cannot find ${scelto.nome} among Orca's bots: nothing was sent.` : `“${scelto.nome || 'The chosen bot'}” (Send choices to) is no longer one of Orca's bots: nothing was sent.` }
     // La scelta va al computer dell'item, o non parte: il numero di un item vale solo sul computer che lo ha, e un
     // bot di un altro computer lo scriverebbe sul suo.
     const letti = await caricaServer()
@@ -557,9 +588,13 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
       String(item.question?.eventId ?? '') === voce.domanda?.evento &&
       normaDomanda(item.question, dip.casa)?.domande[qi]?.opzioni[oi]?.etichetta === voce.domanda?.domande[qi]?.opzioni[oi]?.etichetta
     const quando = dip.adesso()
-    // L'item è del bot che riceve: il messaggio va nella chat dell'item. Di un altro bot: nella sua chat Home, col nome di chi ha l'item.
-    const nellItem = proprietario === destino.id
-    const m = stessa ? messaggioScelta({ numero: voce.numero, titolo: String(item.title ?? voce.titolo), quesiti: quesitiDi(item.question), q: qi, o: oi, quando, diAltro: nellItem ? undefined : voce.bot || undefined }) : null
+    // L'item è del bot che riceve: il messaggio va nella chat dell'item, tranne quando quella chat è di un gruppo
+    // di bot, che accetta posta solo dai suoi membri: allora nella chat Home del bot. Di un altro bot: nella sua
+    // chat Home, col nome di chi ha l'item. Dove le scelte vanno sempre a chi tiene la coda il comando verso la
+    // Home (`sceltaChat`) non c'è: un item in un gruppo resta nella sua chat, e se Orca lo rifiuta lo si dice.
+    const suoItem = proprietario === destino.id
+    const nellItem = suoItem && (Boolean(EDIZIONE.scelteAllaCoda) || !chatDiGruppo(item?.chat))
+    const m = stessa ? messaggioScelta({ numero: voce.numero, titolo: String(item.title ?? voce.titolo), quesiti: quesitiDi(item.question), q: qi, o: oi, quando, diAltro: suoItem ? undefined : voce.bot || undefined }) : null
     if (!m) {
       chiedi(true)
       return { stato: 'cambiata', motivo: 'In Orca this question has changed or is closed: nothing was sent.' }
@@ -597,10 +632,13 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
       scadenza = Infinity
       inCorso = giro().finally(() => {
         inCorso = null
+        // Un pannello aperto chiede il quadro a ogni giro: se nessuno ha chiesto niente da prima che questo
+        // cominciasse, si va a riposo (un giro lento non conta come pannello chiuso).
+        riposo = ultimoPannello < ultimoGiro - PANNELLO_VIVO_MS
         // Qualcuno ha chiesto un giro mentre questo girava: parte appena si può. Altrimenti il prossimo
         // è quello a tempo sulla CLI.
         if (daFare.cli || daFare.ancora) programma(DOPO_EVENTO_MS)
-        else programma(GIRO_CLI_MS - (dip.adesso() - ultimoCli), true)
+        else programma(traGiriCli() - (dip.adesso() - ultimoCli), true)
       })
     }
     return inCorso
@@ -618,17 +656,43 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
     timer = dip.dopo(attesa, () => {
       timer = null
       scadenza = Infinity
-      if (conCli || dip.adesso() - ultimoCli >= GIRO_CLI_MS) daFare.cli = true
+      if (conCli || dip.adesso() - ultimoCli >= traGiriCli()) daFare.cli = true
       void aggiorna().catch((e) => orca.log('giro: ' + messaggio(e)))
     })
   }
 
+  /** Quanto si aspetta dalla fine di un giro sulla CLI: 4 secondi con un pannello aperto, un minuto a riposo. */
+  const traGiriCli = (): number => (riposo ? GIRO_A_RIPOSO_MS : GIRO_CLI_MS)
+
+  /**
+   * Un pannello ha chiesto qualcosa: è aperto. Se il worker era a riposo, un giro subito. Un giro normale, non uno
+   * intero: coda, stati e posta arrivano in pochi secondi, il resto torna con la rotazione. Quello intero resta a «refresh».
+   */
+  function visto(): void {
+    ultimoPannello = dip.adesso()
+    if (!riposo) return
+    riposo = false
+    chiedi(true)
+  }
+
   /** Qualcosa è cambiato (un evento di Orca, un file): un giro presto, con la CLI se serve. Mai due insieme. */
   function chiedi(conCli: boolean): void {
+    // A riposo quello che vuole la CLI aspetta il giro del minuto.
+    if (conCli && riposo) return
     if (conCli) daFare.cli = true
     // Il giro in corso potrebbe aver già letto: quando finisce ne parte un altro.
     daFare.ancora = true
     if (!inCorso) programma(DOPO_EVENTO_MS)
+  }
+
+  /**
+   * Un evento di Orca. Il giro a tempo parte comunque entro GIRO_CLI_MS dalla fine del precedente (un minuto a
+   * riposo): un evento non ne aggiunge, o con tanti agenti al lavoro i giri tornerebbero uno dietro l'altro.
+   * Mentre un giro gira non si chiede niente, nemmeno prima che abbia cominciato a leggere.
+   */
+  function daEvento(): void {
+    if (inCorso || dip.adesso() - ultimoCli < GIRO_CLI_MS) return
+    chiedi(true)
   }
 
   /** «Aggiorna» dal pannello: rilegge tutto adesso, e risponde col quadro nuovo. */
@@ -645,11 +709,11 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
   async function apri(b: Bersaglio): Promise<{ aperto: boolean; come?: 'terminale' | 'scheda'; motivo?: string }> {
     const nonTrovato = { aperto: false, motivo: 'Cannot find this tab in Orca.' }
     const terminale = typeof b?.terminale === 'string' && /^[\w:.-]{1,120}$/.test(b.terminale) ? b.terminale : null
-    const percorso = typeof b?.percorso === 'string' && b.percorso.length < 1024 ? espandi(b.percorso, dip.casa) : null
     // Il server abbinato su cui sta la cosa da aprire; vuoto: questo computer.
     const server = typeof b?.server === 'string' ? b.server : ''
     if (server && !NOME_SERVER.test(server)) return nonTrovato
     if (server && !serverLetto((await caricaServer())?.via, server)) return { aperto: false, motivo: `That is on the paired server “${server}”, which Regia is not reading (Paired servers).` }
+    const percorso = typeof b?.percorso === 'string' && b.percorso.length < 1024 ? (server ? b.percorso : espandi(b.percorso, dip.casa)) : null
     if (terminale) {
       try {
         if ((await orca.host.call('terminal.focus', { terminalId: terminale })).focused) return { aperto: true, come: 'terminale' }
@@ -675,12 +739,41 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
         // Senza la CLI le voci vengono dall'elenco di Orca, che ha anche le schede dei server: quella è l'unica adatta.
         adatte = schedeApi
       }
-      const scheda = schedaPer(adatte, percorso, dip.casa)
+      // `workspace.list` spesso elenca solo questo computer: l'id che `workspace.open` apre (`folder:<id>` per una cartella,
+      // `<repo>::<percorso>` per un worktree git) di una scheda di un server abbinato sta nella riga di `worktree ps` di quel server.
+      const diQuelPosto = (memoria.grezza?.schede ?? []).filter((w: any) => (w?._server ?? '') === server)
+      let righe = schedeApribili(diQuelPosto)
+      let scheda = schedaPer(adatte, percorso, dip.casa) ?? schedaPer(righe, percorso, dip.casa)
+      // A freddo (dopo un riposo del worker, nessuna riga di quel server) si legge solo `worktree ps` di quel server, non un
+      // giro intero. Un server che non ha risposto da meno di un minuto non si richiede; uno già letto, anche senza id, aspetta il giro.
+      if (!scheda && server && !diQuelPosto.length) {
+        const lette = await leggiSchedeDi(dip, (await leggiImpostazioni()).orca, memoria, server)
+        if (lette) {
+          righe = schedeApribili(lette)
+          scheda = schedaPer(righe, percorso, dip.casa)
+        }
+      }
       if (scheda) {
         try {
           await orca.host.call('workspace.open', { workspaceId: scheda.id })
           return { aperto: true, come: 'scheda' }
         } catch (e) {
+          // Orca rifiuta un worktree git di un server abbinato con `selector_not_found`: si apre la casa del suo bot, o la
+          // cartella genitore se è una di quel server. Ogni altro errore si dice com'è.
+          const id = scheda.id
+          const riga = server && (e as { code?: unknown })?.code === 'selector_not_found' ? (righe.find((r) => r.id === id) ?? schedaPer(righe, percorso, dip.casa)) : undefined
+          if (riga && !riga.cartella) {
+            const cartella = cartellaDi(riga, righe)
+            if (cartella) {
+              try {
+                await orca.host.call('workspace.open', { workspaceId: cartella.id })
+                return { aperto: true, come: 'scheda', motivo: `Opened ${cartella.nome || riga.bot || server} in Orca: Orca cannot open a git worktree of a paired server yet.` }
+              } catch {
+                // Resta il motivo di sotto.
+              }
+            }
+            return { aperto: false, motivo: `Orca cannot open a git worktree of the paired server “${server}” yet.` }
+          }
           return { aperto: false, motivo: messaggio(e) }
         }
       }
@@ -688,8 +781,14 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
     return nonTrovato
   }
 
-  orca.panels.handle('regia.quadro', async () => quadro ?? (await aggiorna()))
-  orca.panels.handle('regia.aggiorna', () => tutto())
+  orca.panels.handle('regia.quadro', async () => {
+    visto()
+    return quadro ?? (await aggiorna())
+  })
+  orca.panels.handle('regia.aggiorna', () => {
+    visto()
+    return tutto()
+  })
   orca.panels.handle('regia.apri', (bersaglio) => apri(bersaglio))
   // Un'opzione premuta nella coda: la scelta va al bot dell'impostazione, se c'è. Solo da un clic nel pannello, mai da un giro.
   orca.panels.handle('regia.scelta', (chiesta) => scegli(chiesta))
@@ -698,11 +797,11 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
   // Il menu «Paired servers»: quali server abbinati leggere. Non manda niente.
   if (!EDIZIONE.senzaServer) orca.panels.handle('regia.server', (chiesta) => sceglieServer(chiesta))
   // L'immagine caricata di un bot. Il pannello dà solo l'id di un bot del quadro: si cerca tra le
-  // foto già lette dalle case dei bot, e da qui non parte nessuna lettura di file.
+  // foto già lette (dalle case dei bot, e per quelli dei server dall'app di Orca), e da qui non parte nessuna lettura di file.
   orca.panels.handle('regia.foto', async (chiesta) => {
     const id = typeof chiesta?.bot === 'string' ? chiesta.bot : ''
     const bot = id ? quadro?.bot.find((b) => b.id === id) : undefined
-    const sua = bot ? fotoDi(foto, bot)?.sua : null
+    const sua = bot ? fotoDi([...foto, ...fotoServer], bot)?.sua : null
     return sua ? { impronta: sua.impronta, url: sua.url } : null
   })
 
@@ -728,7 +827,7 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
   })
 
   for (const evento of ['agent.status.changed', 'workspace.changed', 'workspace.created', 'workspace.removed'] as const) {
-    orca.events.on(evento, () => chiedi(true))
+    orca.events.on(evento, () => daEvento())
   }
   orca.settings.onDidChange?.(() => chiedi(true))
 

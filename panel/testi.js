@@ -261,6 +261,9 @@ const TESTI = {
     recommended: 'recommended',
     answerIn: (nome) => `answer in ${nome}'s chat`,
     goCard: (nome) => `go to ${nome}'s card`,
+    createBotBadge: 'Create bot card',
+    createBotBody: (nome, bot, server, chat) => `This item mentions a Create bot card${nome ? ` for ${nome}` : ''}. Orca shows that card only in ${bot}'s chat${server ? ` on ${server}` : ''}${chat ? `, perhaps in “${chat}”` : ''}.`,
+    openBotInOrca: (bot) => `Open ${bot} in Orca`,
     open: (da) => `open ${da}`,
     nothing: { oggi: 'Nothing due today', decidere: 'Nothing to decide', corso: 'Nothing in progress right now', '': 'Nothing in the queue' },
     clearFilter: 'Clear the filter',
@@ -298,6 +301,9 @@ const TESTI = {
     // The menu under «Decide now» that picks the bot a click sends choices to. Picking one sends nothing.
     sendChoicesTo: 'Send choices to',
     nobody: 'nobody: copy and open the chat',
+    // The menu entry that sends each choice to the bot whose item it is, whoever that is.
+    theBotThatAsked: 'the bot that asked',
+    choicesGoOwner: 'A choice goes to the bot that asked, as your answer, to record on the item. Nothing is sent without your click.',
     menuHint: 'Which bot receives your choice when you click an option. Changing it sends nothing.',
     menuFailed: (motivo) => `The bot for your choices did not change: ${motivo}`,
     // What is copied when nothing is sent: the item's number, then the answer as Orca's quick reply writes it.
@@ -549,11 +555,16 @@ const TESTI = {
       stopped: 'the state file has stopped',
       notYet: 'no context in the file',
       unknown: 'no context in the file',
-      noSession: 'no open session'
+      noSession: 'no open session',
+      noHome: 'no reading for its Home chat'
     },
     stoppedSince: (hm) => `State file stopped: not updated since ${hm}`,
     clickChat: CLICK + 'its chat',
     clickTerminal: CLICK + 'its terminal',
+    clickOther: CLICK + 'open in Orca',
+    // A chat of a bot that is not its Home chat: it has a row of its own, named after it.
+    otherChat: (bot) => `other chat of ${bot}`,
+    untitled: 'untitled chat',
     noDataHover: (perche) => `No context data: ${perche}. Nothing is made up.`,
     noDataAria: 'no data',
     title: 'Context windows',
@@ -566,7 +577,7 @@ const TESTI = {
     noData: 'No data',
     // `officeNote` follows the Office's «how to read this» when there is a ring to read.
     officeNote: ' The frame around a face is the same context meter: it fills clockwise from the bottom-left corner, green below 60%, amber from 60%, red from 80%, with the number under the name; with no data the frame stays plain.',
-    how: () => 'Bots and agents together, fullest context window first. The bar is the context used out of the model window, with two fixed marks at 60% and 80%; the last column is what the session is doing and for how long. Both numbers come from the optional state file, as whoever writes it measured them: a session without them is listed at the bottom with a dash, never with a made-up number. Clicking a row opens that chat or terminal.'
+    how: () => 'Bots and agents together, fullest context window first. The bar is the context used out of the model window, with two fixed marks at 60% and 80%; the last column is what the session is doing and for how long. Both numbers come from the optional state file, as whoever writes it measured them: a session without them is listed at the bottom with a dash, never with a made-up number. A bot’s number is the one of its Home chat, the session named “Home”; its other chats have a row of their own, named after them, and without a Home session the bot has no number. Clicking a row opens that chat or terminal.'
   },
 
   // Messages of the glue (regia.js).

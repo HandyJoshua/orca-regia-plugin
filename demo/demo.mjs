@@ -252,7 +252,8 @@ export function demoState(now = Date.now(), age = 2000) {
 export function demoContext(now = Date.now(), age = 2000) {
   const s = demoState(now, age)
   const agent = s.progetti[0].agenti[0]
-  const bot = (home, pct, altro = {}) => ({ ...agent, nome: home, terminaleOrca: null, cartella: `${HOME}/.orca/bots/${home}`, dettaglio: '', contesto: pct * 10_000, subAgentiAttivi: [], subAgentiConclusi: 0, ...altro })
+  // A bot's own session is its Home chat, named "Home" as Orca names it: that one carries the bot's number.
+  const bot = (home, pct, altro = {}) => ({ ...agent, nome: 'Home', terminaleOrca: null, cartella: `${HOME}/.orca/bots/${home}`, dettaglio: '', contesto: pct * 10_000, subAgentiAttivi: [], subAgentiConclusi: 0, ...altro })
   s.progetti.push({ nome: 'Bots', schede: [], agenti: [bot('atlas', 72, { fermoDaSecondi: 45 }), bot('echo', 34, { stato: 'fermo', fermoDaSecondi: 1500 }), bot('pixel', 88, { stato: 'fermo', fermoDaSecondi: 5400 }), bot('nova', 12, { fermoDaSecondi: 20 })] })
   s.progetti[1].agenti.push({ ...agent, nome: 'Changelog check', tipo: 'agente codex', modello: 'codex', sforzo: '', contesto: null, finestra: null, terminaleOrca: null, cartella: `${HOME}/code/field-notes`, dettaglio: 'Comparing tags', fermoDaSecondi: 130, subAgentiAttivi: [], subAgentiConclusi: 0 })
   return s

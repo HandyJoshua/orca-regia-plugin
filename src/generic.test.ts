@@ -5,9 +5,9 @@ import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
 import { readFileSync } from 'node:fs'
 import { BOTS, HOME, demoCli, demoHomes, demoSandbox, demoState } from '../demo/demo.mjs'
 import { argomentiDi, cliDiLinux, cliDiWindows, COMANDI, envPerLaCli, eseguibileBuono, eseguibiliCli, leggiCliAGiri, leggiMascotta, leggiSandbox, mascotteOrca, memoriaCli, ORCA_APP, RIPROVA_BOT_MS, RIPROVA_SERVER_MS, type Dipendenze, type Posto } from './fonti'
-import { componi, componiCoda, leggiTitolo, normaCli, normaMotore, normaSandbox, orchestratoreTra, ordinaProgetti, proveFinite, serverDi, testoAvviso, voceBarra } from './norma'
+import { componi, componiCoda, leggiTitolo, normaCli, normaMotore, normaSandbox, offertaCreaBot, orchestratoreTra, ordinaProgetti, proveFinite, serverDi, testoAvviso, voceBarra } from './norma'
 import { impostazioniDa, NEUTRE, NOME, type Opzioni } from './opzioni'
-import { avvia, deactivate } from './worker'
+import { avvia, deactivate, GIRO_A_RIPOSO_MS, GIRO_CLI_MS } from './worker'
 
 const NOW = Date.UTC(2026, 5, 10, 12, 0, 0)
 const con = (o: Partial<Opzioni>): Opzioni => ({ ...NEUTRE, ...o })
@@ -148,7 +148,7 @@ test('settings: the defaults assume nothing, and odd values fall back to them', 
 
 // ---------- the worker, on a stand-in Orca and stand-in files ----------
 
-type Finte = { dip: Dipendenze; lanci: string[][]; letti: string[]; guardati: string[]; timer: { ms: number; fn: () => void }[]; elencati: string[]; byte: string[]; invii: { argomenti: string[]; ingresso: string }[] }
+type Finte = { cli: Record<string, unknown>; dip: Dipendenze; lanci: string[][]; letti: string[]; guardati: string[]; timer: { ms: number; fn: () => void }[]; elencati: string[]; byte: string[]; invii: { argomenti: string[]; ingresso: string }[] }
 const SB = HOME + '/orca/sandbox'
 /** `sandbox`: files under ~/orca/sandbox by relative path (`attive/<id>.json`, `registri/<name>.log`); without it there is no sandbox. */
 function finte(file: Record<string, string> = {}, sandbox?: Record<string, string>): Finte {
@@ -221,7 +221,7 @@ function finte(file: Record<string, string> = {}, sandbox?: Record<string, strin
       return { chiudi() {} }
     }
   }
-  return { dip, lanci, letti, guardati, timer, elencati, byte, invii }
+  return { cli, dip, lanci, letti, guardati, timer, elencati, byte, invii }
 }
 
 let attivo: { deactivate(): Promise<void> | void } | undefined
@@ -229,6 +229,18 @@ afterEach(async () => {
   await attivo?.deactivate()
   attivo = undefined
 })
+// Orca takes a reply to the panel only if `z.json()` does: one `undefined` anywhere and the whole reply is refused.
+// `worker.request` skips that check, so every reply of these tests also goes through the same check of Orca's mock host.
+function checked<W extends { request: (...a: any[]) => Promise<any> }>(worker: W): W {
+  const direct = worker.request
+  worker.request = async (...a: any[]) => {
+    const reply = await direct(...a)
+    await mockHost({ requests: { reply } }).bridge.call('plugin.request', { name: 'reply' })
+    return reply
+  }
+  return worker
+}
+
 async function monta(f: Finte, settings: Record<string, unknown> = {}, storage: Record<string, any> = {}) {
   const host = mockHost({
     results: { 'workspace.list': { workspaces: [], truncated: false }, 'terminal.focus': { focused: true }, 'workspace.open': { opened: true }, 'commands.run': { ran: true }, 'notifications.show': { delivered: true }, 'statusBar.update': { ok: true } },
@@ -237,7 +249,7 @@ async function monta(f: Finte, settings: Record<string, unknown> = {}, storage: 
   })
   const worker = await mountWorker({ default: (orca) => avvia(orca, f.dip), deactivate }, { host, events: ['agent.status.changed', 'workspace.changed', 'workspace.created', 'workspace.removed'], commands: ['show'] })
   attivo = worker
-  return { host, worker }
+  return { host, worker: checked(worker) }
 }
 
 test('the CLI is launched with an environment that has APPDATA on Windows, where the worker has none', () => {
@@ -852,6 +864,80 @@ test('worker, with settings: the chosen bot holds the queue, animations off reac
   assert.deepEqual(q.botInArrivo, ['Quill'])
 })
 
+test('worker: with no panel open the CLI is read once a minute and events add no reads; a panel that opens gets a read at once', async () => {
+  const f = finte()
+  let ora = NOW
+  f.dip.adesso = () => ora
+  const { worker } = await monta(f)
+  const aTempo = async () => {
+    f.timer.at(-1)!.fn()
+    await new Promise((r) => setTimeout(r, 40))
+  }
+  // The first round, with nobody looking: everything is read, then the worker rests for a minute.
+  await aTempo()
+  const intero = f.lanci.length
+  assert.ok(intero > 0)
+  assert.equal(f.timer.at(-1)!.ms, GIRO_A_RIPOSO_MS)
+  // An agent changes status while resting: nothing is launched, nothing is booked sooner.
+  ora += 5000
+  await worker.emit('agent.status.changed', { workspaceId: null, paneKey: 'p1', state: 'waiting', receivedAt: ora })
+  await new Promise((r) => setTimeout(r, 40))
+  assert.equal(f.lanci.length, intero)
+  assert.equal(f.timer.at(-1)!.ms, GIRO_A_RIPOSO_MS)
+  // A minute after the last read the timed round reads the CLI, and the next one is a minute away again.
+  ora += GIRO_A_RIPOSO_MS - 5000
+  await aTempo()
+  const riposo = f.lanci.length - intero
+  assert.ok(riposo > 0 && riposo < intero, String(riposo))
+  assert.equal(f.timer.at(-1)!.ms, GIRO_A_RIPOSO_MS)
+  // The panel opens: it gets the picture it asked for, a normal round follows at once, then a round every 4 seconds.
+  ora += 10_000
+  assert.ok(await worker.request('regia.quadro'))
+  assert.ok(f.timer.at(-1)!.ms < GIRO_CLI_MS)
+  const prima = f.lanci.length
+  await aTempo()
+  assert.ok(f.lanci.length - prima > 0 && f.lanci.length - prima < intero, String(f.lanci.length - prima))
+  assert.equal(f.timer.at(-1)!.ms, GIRO_CLI_MS)
+})
+
+test('worker: the pause runs from the end of a slow round, and an Orca event adds no round of its own', async () => {
+  const f = finte()
+  let ora = NOW
+  f.dip.adesso = () => ora
+  const lancia = f.dip.lancia
+  // Every command takes a second: a round takes far longer than the four-second pause.
+  f.dip.lancia = async (eseguibile, argomenti, scadenza) => {
+    ora += 1000
+    return lancia(eseguibile, argomenti, scadenza)
+  }
+  // The settings can be held back: the moment when a round has started and has not read anything yet.
+  let trattieni: Promise<void> | undefined
+  const host = mockHost({ results: { 'workspace.list': { workspaces: [], truncated: false }, 'statusBar.update': { ok: true }, 'notifications.show': { delivered: true } } })
+  const lento = (orca: any) => avvia({ ...orca, settings: { ...orca.settings, get: async (chiave: string) => (await trattieni, orca.settings.get(chiave)) } }, f.dip)
+  const worker = await mountWorker({ default: lento, deactivate }, { host, events: ['agent.status.changed', 'workspace.changed', 'workspace.created', 'workspace.removed'], commands: ['show'] })
+  attivo = worker
+  const evento = () => worker.emit('agent.status.changed', { workspaceId: null, paneKey: 'p1', state: 'working', receivedAt: ora })
+  // A panel is open. The first round took many seconds, and the next one is still a whole pause away.
+  await worker.request('regia.quadro')
+  assert.ok(ora - NOW > GIRO_CLI_MS, String(ora - NOW))
+  assert.equal(f.timer.at(-1)!.ms, GIRO_CLI_MS)
+  // The panel reads the new picture, as it does after every round. Right after the round an event books nothing.
+  await worker.request('regia.quadro')
+  const prenotati = f.timer.length
+  await evento()
+  assert.equal(f.timer.length, prenotati)
+  // The timed round starts, and an event arrives before it has read anything: no round right behind it.
+  ora += GIRO_CLI_MS
+  let sblocca = () => {}
+  trattieni = new Promise((r) => (sblocca = r))
+  f.timer.at(-1)!.fn()
+  await evento()
+  sblocca()
+  await new Promise((r) => setTimeout(r, 40))
+  assert.equal(f.timer.length, prenotati + 1)
+  assert.equal(f.timer.at(-1)!.ms, GIRO_CLI_MS)
+})
+
 test('worker, with a state file: only that file is read, and only its folder is watched', async () => {
   const stato = HOME + '/notes/state.json'
   const f = finte({ [stato]: JSON.stringify({ aggiornato: new Date(NOW - 2000).toISOString(), progetti: [], incroci: [], conteggi: {} }) })
@@ -1408,7 +1494,7 @@ test('a click on something of a server opens it on that server, or opens nothing
     const host = mockHost({ results: { 'workspace.list': { workspaces: elenco, truncated: false }, 'terminal.focus': { focused: false }, 'workspace.open': { opened: true }, 'commands.run': { ran: true }, 'notifications.show': { delivered: true }, 'statusBar.update': { ok: true } }, settings: {}, storage })
     const worker = await mountWorker({ default: (orca: any) => avvia(orca, f.dip), deactivate }, { host, events: ['agent.status.changed', 'workspace.changed', 'workspace.created', 'workspace.removed'], commands: ['show'] })
     attivo = worker
-    return { host, worker }
+    return { host, worker: checked(worker) }
   }
   const a = await monta2(workspaces, letti('hub'))
   const q = await a.worker.request('regia.aggiorna')
@@ -1439,6 +1525,217 @@ test('a click on something of a server opens it on that server, or opens nothing
   await d.worker.request('regia.aggiorna')
   for (const x of [bersaglio, { ...bersaglio, server: '--help' }]) assert.equal((await d.worker.request('regia.apri', x)).aperto, false)
   assert.equal(d.host.callsOf('workspace.open').length, 0)
+})
+
+/** The server `hub` of `dueComputer` gives these rows to `worktree ps` (`casa`: its row for Quill's home); every command launched is kept. */
+function conRighe(f: ReturnType<typeof dueComputer>, righe: (casa: any) => any[]): string[][] {
+  const base = f.dip.lancia
+  const lanciati: string[][] = []
+  f.dip.lancia = async (eseguibile, argomenti, scadenzaMs) => {
+    lanciati.push(argomenti)
+    const out = await base(eseguibile, argomenti, scadenzaMs)
+    if (!argomenti.includes('--environment') || !argomenti.includes('ps')) return out
+    const d = JSON.parse(out)
+    d.result.worktrees = righe(d.result.worktrees[0])
+    return JSON.stringify(d)
+  }
+  return lanciati
+}
+/** A worker reading the server `hub`, where `apri(id)` answers `workspace.open` and every id asked is kept. */
+async function montaApri(apri: (id: string) => unknown, f: ReturnType<typeof dueComputer>, workspaces: any[] = []) {
+  const aperti: string[] = []
+  const host = mockHost({
+    results: { 'workspace.list': { workspaces, truncated: false }, 'terminal.focus': { focused: false }, 'workspace.open': (p: any) => (aperti.push(p.workspaceId), apri(p.workspaceId)), 'commands.run': { ran: true }, 'notifications.show': { delivered: true }, 'statusBar.update': { ok: true } },
+    settings: {},
+    storage: letti('hub')
+  })
+  const worker = await mountWorker({ default: (orca: any) => avvia(orca, f.dip), deactivate }, { host, events: ['agent.status.changed', 'workspace.changed', 'workspace.created', 'workspace.removed'], commands: ['show'] })
+  attivo = worker
+  return { worker, aperti }
+}
+const CASA_QUILL = 'folder:demo-quill-home'
+const aperta = () => ({ opened: true })
+const nonLaTrova = (id: string) => {
+  if (id.includes('::')) throw Object.assign(new Error('No workspace matches that selector'), { code: 'selector_not_found' })
+  return { opened: true }
+}
+
+test('a server bot\'s chat opens by the id of its row in that server\'s `worktree ps`, also when Orca\'s workspace list leaves the server out', async () => {
+  const f = dueComputer()
+  const lanciati = conRighe(f, (casa) => [{ ...casa, worktreeId: CASA_QUILL, agents: [] }])
+  const { worker, aperti } = await montaApri(aperta, f, [{ id: 'demo-local', kind: 'worktree', name: 'main', path: f.casa, branch: 'main', hostId: 'local' }])
+  const q = await worker.request('regia.aggiorna')
+  const dopoIlGiro = lanciati.length
+  const lui = q.bot.find((b: any) => b.nome === 'Quill')
+  // No session open in its home: the chat is still its home.
+  assert.equal(lui.sessione, null)
+  const V = await import('../panel/viste.js')
+  const chat = V.chatDi(lui)
+  assert.deepEqual(chat, { percorso: f.casa, terminale: null, server: 'hub' })
+  assert.deepEqual(await worker.request('regia.apri', chat), { aperto: true, come: 'scheda' })
+  assert.deepEqual(aperti, [CASA_QUILL])
+  // The round already read it: the click launches nothing.
+  assert.equal(lanciati.length, dopoIlGiro)
+  // The same path on this computer opens this computer's workspace, never the server's.
+  assert.deepEqual(await worker.request('regia.apri', { percorso: f.casa, terminale: null }), { aperto: true, come: 'scheda' })
+  assert.deepEqual(aperti, [CASA_QUILL, 'demo-local'])
+})
+
+test('Orca\'s ids and parent folders stay in the worker: the panel gets neither', async () => {
+  const f = dueComputer()
+  const wt = '/home/demo-server/orca/workspaces/orbit-api/retry-budget'
+  conRighe(f, (casa) => [{ ...casa, worktreeId: CASA_QUILL }, { workspaceKind: 'git', worktreeId: 'demo-repo::' + wt, repo: 'orbit-api', displayName: 'retry-budget', path: wt, bot: 'Quill', status: 'working', workspaceLineage: { parentWorkspaceKey: CASA_QUILL }, agents: [] }])
+  const { worker } = await montaApri(aperta, f)
+  const testo = JSON.stringify(await worker.request('regia.aggiorna'))
+  assert.ok(testo.includes('retry-budget'))
+  assert.ok(!testo.includes(CASA_QUILL) && !testo.includes('demo-repo::') && !testo.includes('"padre"'))
+})
+
+test('a click right after the worker woke reads only that server\'s `worktree ps`, not a whole round', async () => {
+  const f = dueComputer()
+  const lanciati = conRighe(f, (casa) => [{ ...casa, worktreeId: CASA_QUILL, agents: [] }])
+  const { worker, aperti } = await montaApri(aperta, f)
+  // Before any round: nothing read yet.
+  assert.deepEqual(await worker.request('regia.apri', { percorso: f.casa, terminale: null, server: 'hub' }), { aperto: true, come: 'scheda' })
+  assert.deepEqual(aperti, [CASA_QUILL])
+  assert.equal(lanciati.length, 1)
+  assert.ok(lanciati[0].includes('ps') && lanciati[0].join(' ').includes('--environment hub'))
+})
+
+test('a server read by a round whose rows carry no ids is not asked again on every click', async () => {
+  const f = dueComputer()
+  const lanciati = conRighe(f, (casa) => [{ ...casa, agents: [] }])
+  const { worker, aperti } = await montaApri(aperta, f)
+  await worker.request('regia.aggiorna')
+  const dopoIlGiro = lanciati.length
+  for (let i = 0; i < 3; i++) assert.deepEqual(await worker.request('regia.apri', { percorso: f.casa, terminale: null, server: 'hub' }), { aperto: false, motivo: 'Cannot find this tab in Orca.' })
+  assert.equal(lanciati.length, dopoIlGiro)
+  assert.deepEqual(aperti, [])
+})
+
+test('a click on a silent server asks it once, then leaves it alone for a minute like the rounds do', async () => {
+  const f = dueComputer()
+  let ora = NOW
+  f.dip.adesso = () => ora
+  const lanciati = conRighe(f, (casa) => [{ ...casa, worktreeId: CASA_QUILL, agents: [] }])
+  const { worker, aperti } = await montaApri(aperta, f)
+  const clic = { percorso: f.casa, terminale: null, server: 'hub' }
+  f.stato.muto = true
+  assert.equal((await worker.request('regia.apri', clic)).aperto, false)
+  // One deadline, not one per executable.
+  assert.equal(lanciati.length, 1)
+  assert.equal((await worker.request('regia.apri', clic)).aperto, false)
+  assert.equal(lanciati.length, 1)
+  f.stato.muto = false
+  ora += RIPROVA_SERVER_MS
+  assert.deepEqual(await worker.request('regia.apri', clic), { aperto: true, come: 'scheda' })
+  assert.equal(lanciati.length, 2)
+  assert.deepEqual(aperti, [CASA_QUILL])
+})
+
+test('a git worktree of a server that Orca does not open opens its bot\'s home, else its parent only if that is one of the server\'s folders', async () => {
+  const f = dueComputer()
+  const radice = '/home/demo-server/orca/workspaces/'
+  const git = (nome: string, bot: string | null, padre: string) => ({ workspaceKind: 'git', worktreeId: `demo-repo::${radice}${nome}`, repo: 'orbit-api', displayName: nome, path: radice + nome, bot, status: 'working', workspaceLineage: { parentWorkspaceKey: padre }, agents: [] })
+  conRighe(f, (casa) => [
+    { ...casa, worktreeId: CASA_QUILL },
+    { workspaceKind: 'folder', worktreeId: 'folder:demo-notes', repo: 'field-notes', displayName: 'notes', path: '/home/demo-server/notes', bot: null, status: 'idle', agents: [] },
+    git('retry-budget', 'Quill', 'folder:demo-notes'),
+    git('lone', null, 'folder:demo-notes'),
+    git('stray', null, 'folder:demo-local-only')
+  ])
+  const { worker, aperti } = await montaApri(nonLaTrova, f, [{ id: 'folder:demo-local-only', kind: 'folder', name: 'local', path: '/Users/demo/local', hostId: 'local' }])
+  await worker.request('regia.aggiorna')
+  // Its bot's home comes first, even when the parent is another folder of the server.
+  const r1 = await worker.request('regia.apri', { percorso: radice + 'retry-budget', terminale: null, server: 'hub' })
+  assert.equal(r1.aperto, true)
+  assert.match(r1.motivo, /^Opened Quill in Orca/)
+  assert.deepEqual(aperti.splice(0), [`demo-repo::${radice}retry-budget`, CASA_QUILL])
+  // No bot: its parent, because it is a folder of that server.
+  const r2 = await worker.request('regia.apri', { percorso: radice + 'lone', terminale: null, server: 'hub' })
+  assert.equal(r2.aperto, true)
+  assert.deepEqual(aperti.splice(0), [`demo-repo::${radice}lone`, 'folder:demo-notes'])
+  // A parent that is not a folder of that server is never opened, even if this computer has it.
+  const r3 = await worker.request('regia.apri', { percorso: radice + 'stray', terminale: null, server: 'hub' })
+  assert.equal(r3.aperto, false)
+  assert.match(r3.motivo, /git worktree of the paired server “hub”/)
+  assert.deepEqual(aperti.splice(0), [`demo-repo::${radice}stray`])
+})
+
+test('only `selector_not_found` gets the paired-server explanation: any other error of Orca is said as it is', async () => {
+  const f = dueComputer()
+  const wt = '/home/demo-server/orca/workspaces/retry-budget'
+  conRighe(f, (casa) => [{ ...casa, worktreeId: CASA_QUILL }, { workspaceKind: 'git', worktreeId: 'demo-repo::' + wt, repo: 'orbit-api', displayName: 'retry-budget', path: wt, bot: 'Quill', status: 'working', agents: [] }])
+  const { worker, aperti } = await montaApri(() => {
+    throw Object.assign(new Error('Orca has no window open'), { code: 'unavailable' })
+  }, f)
+  await worker.request('regia.aggiorna')
+  assert.deepEqual(await worker.request('regia.apri', { percorso: wt, terminale: null, server: 'hub' }), { aperto: false, motivo: 'Orca has no window open' })
+  assert.deepEqual(aperti, ['demo-repo::' + wt])
+})
+
+test('a path of a server that is gone never opens a folder of the server at this computer\'s home', async () => {
+  const f = dueComputer()
+  conRighe(f, (casa) => [{ ...casa, worktreeId: CASA_QUILL }, { workspaceKind: 'folder', worktreeId: 'folder:demo-at-home', repo: 'home', displayName: 'home', path: HOME, bot: null, status: 'idle', agents: [] }])
+  const { worker, aperti } = await montaApri(aperta, f)
+  await worker.request('regia.aggiorna')
+  assert.deepEqual(await worker.request('regia.apri', { percorso: HOME + '/gone/away', terminale: null, server: 'hub' }), { aperto: false, motivo: 'Cannot find this tab in Orca.' })
+  assert.deepEqual(aperti, [])
+  // The folder itself still opens.
+  assert.deepEqual(await worker.request('regia.apri', { percorso: HOME, terminale: null, server: 'hub' }), { aperto: true, come: 'scheda' })
+})
+
+test('a click on a bot\'s agent: the bot\'s chat when it has a session, its home without one only when the agent has no terminal of its own', async () => {
+  const V = await import('../panel/viste.js')
+  const agente = { cartella: '/srv/demo/orbit-api', terminale: 'term_demo_quill', server: 'hub' }
+  const senza = { nome: 'Quill', sessione: null, casaPercorso: '/srv/demo/bots/quill', server: { via: 'hub' } }
+  const con = { ...senza, sessione: { stato: 'al lavoro', da: null, percorso: '/srv/demo/bots/quill', terminale: null } }
+  assert.deepEqual(V.versoAgente(agente, senza), { percorso: '/srv/demo/orbit-api', terminale: 'term_demo_quill', server: 'hub' })
+  assert.deepEqual(V.versoAgente({ ...agente, terminale: null }, senza), { percorso: '/srv/demo/bots/quill', terminale: null, server: 'hub' })
+  assert.deepEqual(V.versoAgente(agente, con), { percorso: '/srv/demo/bots/quill', terminale: null, server: 'hub' })
+  assert.deepEqual(V.versoAgente(agente, null), { percorso: '/srv/demo/orbit-api', terminale: 'term_demo_quill', server: 'hub' })
+})
+
+test('when workspace.list omits paired-server tabs, a click opens the remote worktreeId from worktree ps', async () => {
+  const f = dueComputer()
+  const baseLancia = f.dip.lancia
+  f.dip.lancia = async (eseguibile, argomenti) => {
+    const out = await baseLancia(eseguibile, argomenti)
+    if (argomenti.includes('--environment') && argomenti.includes('ps')) {
+      const parsed = JSON.parse(out)
+      for (const w of parsed.result?.worktrees ?? []) w.worktreeId = 'folder:remote-quill'
+      return JSON.stringify(parsed)
+    }
+    return out
+  }
+  // workspace.list only carries this computer's local workspace (same path), never the server's.
+  const onlyLocal = [{ id: 'qui', kind: 'folder', name: 'x', path: f.casa, branch: null, hostId: 'local' }]
+  const host = mockHost({
+    results: {
+      'workspace.list': { workspaces: onlyLocal, truncated: false },
+      'terminal.focus': { focused: false },
+      'workspace.open': { opened: true },
+      'commands.run': { ran: true },
+      'notifications.show': { delivered: true },
+      'statusBar.update': { ok: true }
+    },
+    settings: {},
+    storage: letti('hub')
+  })
+  const worker = await mountWorker({ default: (orca: any) => avvia(orca, f.dip), deactivate }, { host, events: ['agent.status.changed', 'workspace.changed', 'workspace.created', 'workspace.removed'], commands: ['show'] })
+  attivo = worker
+  const q = await worker.request('regia.aggiorna')
+  const lui = q.bot.find((b: any) => b.nome === 'Quill')
+  const V = await import('../panel/viste.js')
+  const bersaglio = V.chatDi(lui)
+  assert.deepEqual(bersaglio, { percorso: f.casa, terminale: null, server: 'hub' })
+  // Remote click falls back to the trusted worktreeId from `worktree ps --environment hub`, never 'qui'.
+  assert.deepEqual(await worker.request('regia.apri', bersaglio), { aperto: true, come: 'scheda' })
+  assert.deepEqual(host.callsOf('workspace.open').at(-1), { workspaceId: 'folder:remote-quill' })
+  // Local click still opens this computer's own tab, never the remote one.
+  assert.deepEqual(await worker.request('regia.apri', { percorso: f.casa, terminale: null }), { aperto: true, come: 'scheda' })
+  assert.deepEqual(host.callsOf('workspace.open').at(-1), { workspaceId: 'qui' })
+  await worker.deactivate()
 })
 
 test('a server is asked by the name Orca gives, accents and spaces included; a name that is not one is never used', async () => {
@@ -1831,7 +2128,7 @@ test('the Send choices to menu: a bot of Orca or nobody, kept in the plugin\'s s
   // The view with a bot picked: that bot selected, the line says where choices go.
   const V = await import('../panel/viste.js')
   const html = V.coda({ ...quadro(), invioScelte: { bot: 'Atlas', id: ATLAS } }, NOW)
-  assert.ok(html.includes(`<select data-bot-scelte data-k="bot-scelte" class="scelto"><option value="">Send choices to: nobody: copy and open the chat</option><option value="${ATLAS}" selected>Send choices to: Atlas</option>`))
+  assert.ok(html.includes(`<select data-bot-scelte data-k="bot-scelte" class="scelto"><option value="">Send choices to: nobody: copy and open the chat</option><option value="owner">Send choices to: the bot that asked</option><option value="${ATLAS}" selected>Send choices to: Atlas</option>`))
 })
 
 test('choices to the bot that owns the item: one status message in the item\'s chat, sent once', async () => {
@@ -1867,6 +2164,86 @@ test('choices to a bot that does not own the item: its Home chat, with the owner
   assert.equal(esito.stato, 'inviata')
   assert.deepEqual(f.invii[0].argomenti, ['orchestration', 'send', '--from', 'regia', '--to', `bot:${ATLAS}`, '--type', 'status', '--subject', 'Regia · choice · item 6', '--body-file', '-', '--json'])
   assert.ok(f.invii[0].ingresso.split('\n').includes('Item of: Sage'))
+})
+
+/** Puts an item of the demo in a chat of a group of bots, as `bot item show` and `bot item list` give it. */
+const inUnGruppo = (f: Finte, bot: { id: string }, numero: number) => {
+  const i = ((f.cli[`bot item list --bot ${bot.id}`] as any)?.items ?? []).find((x: any) => x.number === numero)
+  assert.ok(i, `item ${numero}`)
+  i.chat = { id: 'bot-group-member-c0000000-0000-4000-8000-000000000001', kind: 'chat', title: 'OPS' }
+}
+
+test('choices to the bot that asked: each choice goes to the bot whose item it is, in the item\'s chat', async () => {
+  const f = finte()
+  const { host, worker } = await monta(f)
+  await worker.request('regia.aggiorna')
+  assert.deepEqual(await worker.request('regia.botScelte', { bot: 'owner' }), { invioScelte: { suo: true } })
+  assert.deepEqual(host.data().storage['scelte.bot'], { id: 'owner', nome: '' })
+  assert.deepEqual((await worker.request('regia.quadro')).invioScelte, { suo: true })
+  assert.equal((await worker.request('regia.scelta', DODICI)).stato, 'inviata')
+  assert.equal((await worker.request('regia.scelta', { item: `${BOTS.sage.id}:demo-6`, evento: 'ev-s6', q: 0, o: 0 })).stato, 'inviata')
+  assert.deepEqual(f.invii.map((x) => x.argomenti), [
+    ['orchestration', 'send', '--from', 'regia', '--to', `bot:${ATLAS}`, '--item', '12', '--type', 'status', '--subject', 'Regia · choice · item 12', '--body-file', '-', '--json'],
+    ['orchestration', 'send', '--from', 'regia', '--to', `bot:${BOTS.sage.id}`, '--item', '6', '--type', 'status', '--subject', 'Regia · choice · item 6', '--body-file', '-', '--json']
+  ])
+  // Each bot gets its own item: nobody is told the item is someone else's.
+  for (const x of f.invii) assert.ok(!x.ingresso.split('\n').some((r) => r.startsWith('Item of:')), x.ingresso)
+  // The view: the entry selected, each button names the bot whose item it is, and the line says so.
+  const V = await import('../panel/viste.js')
+  const q = { ...(await worker.request('regia.quadro')), scelte: undefined }
+  const html = V.coda(q, NOW)
+  assert.ok(html.includes('<option value="owner" selected>Send choices to: the bot that asked</option>'))
+  assert.ok(html.includes('A choice goes to the bot that asked, as your answer, to record on the item. Nothing is sent without your click.'))
+  const tasti: string[] = html.match(/<button type="button" class="scelta[^>]*data-scelta="[^"]*"[^>]*>/g) ?? []
+  assert.ok(tasti.length >= 4, String(tasti.length))
+  for (const t of tasti) {
+    const uid = /data-scelta="([^"]*)"/.exec(t)![1]
+    const v = q.coda.voci.find((x: any) => x.uid === uid)
+    assert.ok(!t.includes('data-apri=') && t.includes(`Sends your choice to ${v.bot}.`), t)
+  }
+})
+
+test('choices to the bot that asked, with a paired server read: an item of this computer goes to its bot here, an item of the server to its bot there', async () => {
+  const f = dueComputer()
+  const { host, worker } = await monta(f, {}, { ...letti('hub'), 'scelte.bot': { id: 'owner', nome: '' } })
+  const q = await worker.request('regia.aggiorna')
+  assert.deepEqual(q.invioScelte, { suo: true })
+  assert.deepEqual(host.data().storage['scelte.bot'], { id: 'owner', nome: '' })
+  // The item of Atlas, here, goes to Atlas on this computer; the item of Quill, on hub, goes to Quill on hub.
+  assert.deepEqual(await worker.request('regia.scelta', DODICI), { stato: 'inviata', o: 1, quando: NOW })
+  assert.deepEqual(await worker.request('regia.scelta', { item: `${QUILL}:demo-q1`, evento: 'ev-s6', q: 0, o: 0 }), { stato: 'inviata', o: 0, quando: NOW })
+  assert.deepEqual(f.mandate, [
+    ['orchestration', 'send', '--from', 'regia', '--to', `bot:${ATLAS}`, '--item', '12', '--type', 'status', '--subject', 'Regia · choice · item 12', '--body-file', '-', '--json'],
+    ['orchestration', 'send', '--from', 'regia', '--to', `bot:${QUILL}`, '--item', '61', '--type', 'status', '--subject', 'Regia · choice · item 61', '--body-file', '-', '--environment', 'hub', '--json']
+  ])
+  // The view: each item's buttons name the bot whose item it is, here and on the server.
+  const V = await import('../panel/viste.js')
+  const html = V.coda({ ...q, scelte: undefined }, NOW)
+  assert.ok(html.includes('<option value="owner" selected>Send choices to: the bot that asked</option>'))
+  assert.ok(html.includes('Sends your choice to Atlas.'))
+  assert.ok(html.includes('Sends your choice to Quill.'), html.match(/Sends your choice to [^.]*\./g)?.join(' '))
+})
+
+test('choices to an item that lives in a chat of a group of bots: the bot\'s Home chat, since a group takes mail only from its members', async () => {
+  // To the bot that asked.
+  const f = finte()
+  inUnGruppo(f, BOTS.atlas, 12)
+  const { worker } = await monta(f, {}, { 'scelte.bot': { id: 'owner', nome: '' } })
+  await worker.request('regia.aggiorna')
+  assert.equal((await worker.request('regia.scelta', DODICI)).stato, 'inviata')
+  assert.deepEqual(f.invii[0].argomenti, ['orchestration', 'send', '--from', 'regia', '--to', `bot:${ATLAS}`, '--type', 'status', '--subject', 'Regia · choice · item 12', '--body-file', '-', '--json'])
+  const righe = f.invii[0].ingresso.split('\n')
+  assert.ok(righe.includes("Please record it on item 12 as your owner's answer."), f.invii[0].ingresso)
+  assert.ok(!righe.some((r) => r.startsWith('Item of:')), f.invii[0].ingresso)
+  await attivo?.deactivate()
+  attivo = undefined
+  // To a bot picked in the menu, for its own item: the same.
+  const g = finte()
+  inUnGruppo(g, BOTS.atlas, 12)
+  const m = await monta(g, {}, scelto(BOTS.atlas))
+  await m.worker.request('regia.aggiorna')
+  assert.equal((await m.worker.request('regia.scelta', DODICI)).stato, 'inviata')
+  assert.ok(!g.invii[0].argomenti.includes('--item'), g.invii[0].argomenti.join(' '))
 })
 
 test('choices to a picked bot that is gone: nothing is sent, and the panel says why', async () => {
@@ -1922,4 +2299,97 @@ test('a context window needs both numbers, above zero: otherwise it is missing, 
   const con = (contesto: unknown, finestra: unknown) => normaMotore({ aggiornato: NOW, progetti: [{ nome: 'x', agenti: [{ nome: 'a', contesto, finestra }] }] }, []).progetti[0].agenti[0]
   assert.deepEqual([con(500_000, 1_000_000), con(1, 3)].map((a) => a.contestoPct), [50, 33])
   for (const [c, f] of [[undefined, undefined], [500, undefined], [undefined, 500], [0, 500], [500, 0], [-1, 500], ['500', 1000], [null, null], [500, 'x']]) assert.equal(con(c, f).contestoPct, null, JSON.stringify([c, f]))
+})
+
+/** Atlas on the paired server `hub`, with its home, and these items; `altri`: more bots. */
+function conItem(items: any[], altri: any[] = []) {
+  const server = { name: 'hub', on: 'hub' }
+  const parte = normaCli(
+    {
+      bots: [{ id: 'bot-atlas', name: 'Atlas', agent: 'claude', server }, ...altri],
+      perBot: { 'bot-atlas': { item: { items }, lavori: { workspaces: [] }, chat: { chats: [] } } },
+      schede: [{ workspaceKind: 'folder', repo: 'Bots', displayName: 'Atlas', bot: 'Atlas', path: '/home/demo-server/.orca/bots/atlas', _server: 'hub', agents: [{ agentType: 'claude', state: 'waiting', address: 'term_demo_atlas' }] }],
+      automazioni: [],
+      posta: []
+    },
+    HOME
+  )
+  return componi({ adesso: NOW, cli: { parte, quando: NOW, errore: null }, motore: { parte: null, errore: null }, motoreSpento: true, api: { workspaces: null }, botInArrivo: [], casa: HOME, opzioni: con({}) })
+}
+const itemDemo = (n: number, text: string, extra: Record<string, unknown> = {}) => ({ uid: `demo-cb-${n}`, number: n, title: `Demo item ${n}`, status: 'needs_you', chat: { id: `demo-chat-${n}`, title: `Demo chat ${n}` }, question: { eventId: `ev-cb-${n}`, text }, links: [], lastActivityAt: NOW - 10_000, createdAt: NOW - 60_000, ...extra })
+/** The `data-apri` targets of the buttons with that class, decoded. */
+const bersagli = (html: string, classe: string) => [...html.matchAll(new RegExp(`<button type="button" class="${classe}" data-apri="([^"]*)"`, 'g'))].map((m) => JSON.parse(m[1].replace(/&quot;/g, '"')))
+
+test('an item that mentions a Create bot card gets a callout whose button opens the bot in Orca like any item, and says so', async () => {
+  // A bot with the proposed name already exists: nothing claims it was created.
+  const q = conItem([itemDemo(1, 'Proposed **Quill** via a **Create bot** card in this chat: please press **Create bot**.')], [{ id: 'bot-quill', name: 'Quill', agent: 'claude', server: { name: 'hub', on: 'hub' } }])
+  const v = q.coda.voci.find((x: any) => x.uid.endsWith(':demo-cb-1'))
+  assert.deepEqual(v.creaBot, { nome: 'Quill' })
+  assert.equal(v.chatTitolo, 'Demo chat 1')
+  assert.ok(!('chatId' in v))
+  const V = await import('../panel/viste.js')
+  const html = V.coda(q, NOW, {})
+  assert.ok(html.includes('This item mentions a Create bot card for Quill. Orca shows that card only in Atlas&#39;s chat on hub, perhaps in “Demo chat 1”.'), html)
+  assert.ok(html.includes('Open Atlas in Orca ›'))
+  assert.ok(!/already|orca_session_id/i.test(html))
+  // The same target as the item's own link: the bot's home on its server, never a chat session.
+  const atlas = { percorso: '/home/demo-server/.orca/bots/atlas', terminale: null, server: 'hub' }
+  for (const classe of ['cb-apri', 'va collega']) {
+    const tutti = bersagli(html, classe)
+    assert.ok(tutti.length > 0, classe)
+    for (const b of tutti) assert.deepEqual(b, atlas)
+  }
+})
+
+test('an item without a Create bot card is as before: no chat title, no callout, the usual label', async () => {
+  const q = conItem([itemDemo(2, 'Pick the cache size for the staging proxy.')])
+  const v = q.coda.voci.find((x: any) => x.uid.endsWith(':demo-cb-2'))
+  assert.ok(!('creaBot' in v) && !('chatTitolo' in v) && !('chatId' in v))
+  const html = (await import('../panel/viste.js')).coda(q, NOW, {})
+  assert.ok(!html.includes('crea-bot') && !html.includes('Demo chat 2'))
+  assert.ok(html.includes('answer in Atlas&#39;s chat ›'))
+  // And the demo's own items, none of which mentions a card.
+  assert.ok(quadro().coda.voci.every((x: any) => !('creaBot' in x) && !('chatTitolo' in x)))
+})
+
+test('the callout of a bot whose home is not known says it goes to the bot\'s card, and does', async () => {
+  const q = conItem([itemDemo(3, 'Proposed **Quill** via a **Create bot** card in this chat.')])
+  // No session and no known home (`casaPercorso`, from #14, would also count as one).
+  for (const b of q.bot as any[]) {
+    b.sessione = null
+    delete b.casaPercorso
+  }
+  const html = (await import('../panel/viste.js')).coda(q, NOW, {})
+  assert.ok(html.includes('class="crea-bot"'))
+  assert.ok(html.includes('<button type="button" class="cb-apri" data-vai="bot:Atlas"'), html)
+  assert.ok(html.includes('go to Atlas&#39;s card ›') && !html.includes('Open Atlas in Orca'))
+})
+
+test('a server bot that shares its name with one here is still never named as its own proposed bot', () => {
+  const server = { name: 'hub', on: 'hub' }
+  const parte = normaCli({ bots: [{ id: 'bot-atlas-here', name: 'Atlas', agent: 'claude' }, { id: 'bot-atlas', name: 'Atlas', agent: 'claude', server }], perBot: { 'bot-atlas': { item: { items: [itemDemo(4, 'I proposed **Atlas** hands releases to a new bot via a Create bot card.')] }, lavori: { workspaces: [] }, chat: { chats: [] } } }, schede: [], automazioni: [], posta: [] }, HOME)
+  const suo = parte.bot.find((b: any) => b.id === 'bot-atlas')!
+  assert.notEqual(suo.nome, 'Atlas')
+  assert.deepEqual(suo.item[0].creaBot, { nome: '' })
+})
+
+test('the proposed bot is named only from --name or from the bold text near "propos…", and never as the item\'s own bot', () => {
+  const nome = (text: string, suo = 'Atlas', extra: Record<string, unknown> = {}) => offertaCreaBot({ status: 'needs_you', question: { text }, ...extra }, null, suo)?.nome ?? null
+  assert.equal(nome('Run `orca-ide bot create --offer --name Quill-Lead` and press Create bot in the chat.'), 'Quill-Lead')
+  assert.equal(nome('Proposed **Quill-Lead** via a **Create bot** card in this chat.'), 'Quill-Lead')
+  assert.equal(nome('I proposed **Atlas** hands releases to a new bot via a Create bot card.'), '')
+  assert.equal(nome('I proposed Atlas hands releases to a new bot, Quill, via a Create bot card.'), '')
+  for (const t of ['Press Create bot in the chat to accept the proposal.', 'A Create bot card in an offer to spin it up.', 'Proposed via a **Create bot** card in this chat.']) assert.equal(nome(t), '', t)
+  // Only filler words («a new bot», «called») may sit between «propos…» and the bold name.
+  for (const t of ['I proposed a new bot, **Quill**: press Create bot on the card.', 'Proposing a bot called **Quill**; press Create bot.', 'Proposal: **Quill**. Press Create bot on the card.']) assert.equal(nome(t), 'Quill', t)
+  // Bold text that merely follows «propos…» is not a name: bots write «open **Edit** on the card» next to the offer.
+  for (const t of ['I proposed a new bot; open **Edit** on the card, then press Create bot.', 'Proposal posted in **Home**: press Create bot on the card.', 'Proposed agent **Antigravity** for the new bot; press Create bot on the card.', 'I proposed a **new** bot; press Create bot on the card.']) assert.equal(nome(t), '', t)
+  // A real offer message from a bot's chat: no «propos…», no --name, so no name.
+  assert.equal(nome('The PC-Orchestrator card is up. Nothing gets created until you press **Create bot**.\n\nBefore you create it, open **Edit** on the card and set:\n- **Agent:** Antigravity\n- **Model:** Gemini 4 Neon'), '')
+  // Not a card: no mention, an item that does not wait on you, a question with its own options.
+  assert.equal(nome('Pick the cache size.'), null)
+  assert.equal(nome('Proposed **Quill** via a Create bot card.', 'Atlas', { status: 'in_progress' }), null)
+  assert.equal(offertaCreaBot({ status: 'needs_you', question: { text: 'Create bot card, or assign?' } }, { evento: 'e1', contesto: '', chiede: 'Assign or create?', domande: [{ chiede: 'Assign or create?', opzioni: [{ etichetta: 'Assign', dettaglio: '' }, { etichetta: 'Create bot', dettaglio: '' }], consigliata: 0, multi: false }] }), null)
+  // Orca does not send a structured offer: such a field alone is nothing.
+  assert.equal(offertaCreaBot({ status: 'needs_you', botCreateOffer: { proposal: { name: 'Quill' } } }, null), null)
 })

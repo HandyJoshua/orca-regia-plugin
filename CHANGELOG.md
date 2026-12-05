@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.9.2 — 2026-12-05
+
+Thank you to the people who use Regia and sent these changes:
+
+- **icaceresc** measured what Regia cost with the panel closed and fixed it (#17).
+- **sanastasiou** found why the CLI never paused (#13), made a click open the chats and workspaces of a paired server (#14), and brought Create bot cards to the Queue (#15).
+- **backpropagation6** brought choices to the bot that asked and to items in group chats (#18).
+- **arqueon** found on a real paired server that Orca opens a server's workspace by the id `worktree ps` gives (#19), and tried choices to each item's own bot with local and server bots in one Queue (#20). Both were already on their way in through #14 and #18; his two cases are now tests.
+- **zumarchworks-blip** tested 0.9.0 on a real Windows 11 desktop (#10).
+
+It asks for the same capabilities and settings as 0.9.1, so updating needs no new approval.
+
+### New
+
+- **Send choices to: the bot that asked.** A new entry in the menu sends each choice to the bot whose item it is, instead of one bot for every item. With one bot picked, choices on other bots' items reach that bot's Home chat, where it usually cannot record them. Thanks to backpropagation6 (#18). With paired servers read, an item of a server goes to its bot on that server and an item of this computer to its bot here, from the same Queue: the case arqueon tested live (#20).
+- **Create bot cards in the Queue.** When an item that waits on you mentions a Create bot card and has no options of its own, the Queue shows a note on it. Orca draws that card only in the bot's chat, so the note says whose chat it is, with the chat's title as a hint, and its button opens that bot in Orca like the item's own link. The proposed bot's name is shown only when the text gives it with `--name` or in bold right after "proposed". Thanks to sanastasiou (#15).
+
+### Changed
+
+- **With no panel open, the CLI is read once a minute** instead of all the time. The status bar and notifications stay on, up to a minute late. Opening the panel reads again at once: the queue, agent states and messages come first, the rest in turns. Thanks to icaceresc (#17).
+- **With the panel open, the four-second pause now runs from the end of a read**, not from its start. With many bots a read takes longer than four seconds, so the next one began at once and the CLI ran back to back. An Orca event no longer starts a read of its own: the next one is a few seconds away. The queue now shows up a few seconds later than before, and a full turn of the slow refresh takes longer when a read is long. The idea comes from sanastasiou (#13).
+
+### Fixed
+
+- **A click on a paired server's bot or workspace opens it.** Orca's workspace list often leaves paired servers out, so the click found nothing and fell back to the bot's card. The id that Orca opens is now taken from that server's `worktree ps`, and it stays in the worker. Right after the worker was resting only that server's `worktree ps` is read, not a whole round, and a server that does not answer is left alone for a minute. A git worktree of a server, which Orca does not open yet, opens its bot's home instead and says so; any other error is shown as Orca gives it. Thanks to sanastasiou (#14) and to arqueon, who confirmed it on a real paired server (#19).
+- **A bot with no open session still has "Open chat":** it opens the bot's home, when Orca lists it. A click on one of its agents keeps going to the agent's own terminal when it has one. Thanks to sanastasiou (#14).
+- **Items in a group chat.** A choice on an item whose chat belongs to a group of bots was refused by Orca ("Group bot sessions accept peer requests only from current members of their own group"), because Regia is not a member. It now goes to the bot's Home chat, with the item's number. Thanks to backpropagation6 (#18).
+- **A bot on a paired server shows its picture.** It had a drawn icon, because the CLI lists those bots without an avatar and their folder is on the server. The plugin now takes the emoji or mascot from the list Orca keeps on this computer for its own sidebar (see "What it reads" in the README). This is one more place read on disk, and only when `bot list` shows a bot on a paired server. A picture uploaded for such a bot is still not shown.
+- **A bot's context window is that of its Home chat.** With a state file, a bot with several chats showed the number of its most active one, so an old, full chat could pass for the bot. Now the ring, the card, the diagram, the scoreboard and the Context view use the session named `Home` (or `Home-two-words`). The bot's other chats get a row of their own, named after them and marked "other chat of …". With no Home session, or with two, the bot has no number. An earlier Home still running is set aside when `orca bot chats` shows that the Home chat moved well after it, or that the new Home has not been used yet. If your state file names a bot's Home session in another way, write `Home` in its `nome`.
+
 ## 0.9.1 — 2026-11-30
 
 - The description of the plugin in the marketplace has been rewritten.

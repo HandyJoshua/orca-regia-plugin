@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "regia",
   "name": "Regia",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "description": "A control room for your Orca bots: what waits on you, the queue, who works on what and how work flows from bots to pull requests. An optional state file adds context window use. Read-only, unless you pick a bot to receive the answers you click. Paired Orca servers stay off until you turn them on.",
   "author": {
     "name": "cryptosecco"
@@ -149,7 +149,7 @@
       {
         "key": "refreshSeconds",
         "title": "Slow refresh, in seconds",
-        "description": "The queue, agent states and messages are re-read every 4 seconds. Everything else (other items, workers, chats, automations) is re-read in turns, and this is how long a full turn takes. Between 10 and 300.",
+        "description": "While the panel is open, the queue, agent states and messages are re-read 4 seconds after the previous read ends. Everything else (other items, workers, chats, automations) is re-read in turns, and this is about how long a full turn takes, between 10 and 300. With no panel open the CLI is read once a minute.",
         "type": "integer",
         "default": 20,
         "minimum": 10,

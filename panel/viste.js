@@ -94,7 +94,12 @@ export const info = (...righe) => ` data-info="${e(righe.flat().filter(Boolean).
 /** Un elemento del diagramma che si preme: col mouse, oppure con Tab e Invio. */
 const premibile = (chiaveFuoco, etichetta) => ` role="button" tabindex="0" data-k="${e(chiaveFuoco)}" aria-label="${e(etichetta)}"`
 /** La chat di un bot è la sua casa (~/.orca/bots/<nome>) come spazio di lavoro di Orca. */
-export const chatDi = (b) => (b && b.sessione && b.sessione.percorso ? { percorso: b.sessione.percorso, terminale: null, ...(b.server?.via ? { server: b.server.via } : {}) } : null)
+export const chatDi = (b) => {
+  const percorso = b && ((b.sessione && b.sessione.percorso) || b.casaPercorso)
+  return percorso ? { percorso, terminale: null, ...(b.server?.via ? { server: b.server.via } : {}) } : null
+}
+/** Dove porta un clic su un agente: la chat del suo bot `b`. La casa di un bot senza una sessione aperta vale solo per un agente che non ha un terminale suo. */
+export const versoAgente = (a, b) => (b && (b.sessione || !a.terminale) && chatDi(b)) || { percorso: a.cartella, terminale: a.terminale, server: a.server }
 
 // ---------- intestazione: un avviso solo quando una fonte è ferma ----------
 /**
@@ -353,10 +358,10 @@ export function tabellone(q, vista = {}) {
 /** L'elenco che si apre sotto un numero del tabellone: proprio gli agenti contati lì, uno per riga. */
 function elencoTabellone(q, v, filtrato) {
   const sbx = inSandbox(q)
-  const fotoBot = new Map(q.bot.map((b) => [b.nome.toLowerCase(), { ico: chiaveIcona(b), foto: b.foto, sua: suaDi(b), emoji: b.emoji ?? null, chat: chatDi(b) }]))
+  const fotoBot = new Map(q.bot.map((b) => [b.nome.toLowerCase(), { ico: chiaveIcona(b), foto: b.foto, sua: suaDi(b), emoji: b.emoji ?? null, diBot: b }]))
   const riga = (a) => {
     const f = a.bot ? fotoBot.get(a.nome.toLowerCase()) : null
-    const bersaglio = (f && f.chat) || { percorso: a.cartella, terminale: a.terminale, server: a.server }
+    const bersaglio = versoAgente(a, f && f.diBot)
     const fa = (a.stato === 'aspetta te' && a.domanda ? a.domanda : a.dettaglio) || ''
     const secondi = a.daSecondi ?? (a.da ? (q.quando - a.da) / 1000 : null)
     return `<li><button type="button" class="chi-r c-${chiave(a.stato)}" data-k="chi:${e(a.chiave)}"${azApri(bersaglio)} title="${a.bot ? T.tabellone.openChat : T.tabellone.openTerminal}">${ritratto({ nome: a.nome, bot: a.bot, ico: f ? f.ico : a.nome, foto: f ? f.foto : null, sua: f ? f.sua : null, emoji: f ? f.emoji : null, sbx: sbx.perAgente.get(a.chiave) })}<span class="chi-nome taglia">${e(a.nome)}</span><span class="chi-dove taglia">${e(a.bot ? T.bot.tag : a.progetto)}${secondi === null ? '' : ` · ${durata(secondi)}`}</span><span class="chi-fa taglia">${fa ? e(fa) : `<span class="muto">${T.tabellone.noDetail}</span>`}</span></button></li>`
@@ -1026,8 +1031,13 @@ export function esitiDi(q, locali = {}) {
   return fuori
 }
 
-/** Il bot che riceve le scelte, quando nel menu «Send choices to» ce n'è uno che c'è; altrimenti null (il clic copia e apre la chat). */
-export const botScelte = (q) => (EDIZIONE.scelteAllaCoda ? q.coda.bot : q.invioScelte && q.invioScelte.bot ? q.invioScelte.bot : null)
+/**
+ * Il bot che riceve le scelte, quando nel menu «Send choices to» ce n'è uno che c'è; altrimenti null (il clic
+ * copia e apre la chat). Con «the bot that asked» e una voce `v`: il bot che ha quella voce; senza voce, la
+ * scritta «the bot that asked».
+ */
+export const botScelte = (q, v) =>
+  EDIZIONE.scelteAllaCoda ? q.coda.bot : q.invioScelte && q.invioScelte.suo ? (v ? v.bot || q.coda.bot || T.coda.theBotThatAsked : T.coda.theBotThatAsked) : q.invioScelte && q.invioScelte.bot ? q.invioScelte.bot : null
 
 /**
  * Il testo della risposta copiato quando niente parte: come lo scriverebbe la risposta rapida di Orca
@@ -1058,6 +1068,19 @@ function esitoScelta(esito, opzione, bot, chi) {
 }
 
 /**
+ * L'avviso di una voce che parla di una carta «Create bot»: Orca mostra quella carta solo nella chat del bot, non
+ * nella coda. Il titolo della chat è solo un indizio; il tasto fa quello che fa ogni altra voce (apre il bot in Orca,
+ * o la sua scheda) e dice proprio quello.
+ */
+function avvisoCreaBot(v, dove, verso) {
+  const o = v && v.creaBot
+  if (!o) return ''
+  const bot = v.bot || T.coda.theBot
+  const tasto = verso.inOrca ? T.coda.openBotInOrca(bot) : T.coda.goCard(bot)
+  return `<div class="crea-bot" role="note" aria-label="${e(T.coda.createBotBadge)}"><div class="cb-testa"><span class="cb-badge">${e(T.coda.createBotBadge)}</span>${o.nome ? `<b class="cb-nome">${e(o.nome)}</b>` : ''}${v.server?.nome ? `<span class="cb-dove">${e(v.server.nome)}</span>` : ''}</div><p class="cb-testo">${e(T.coda.createBotBody(o.nome, bot, v.server?.nome || '', v.chatTitolo || ''))}</p><button type="button" class="cb-apri"${verso.azione} data-k="crea-bot:${dove}:${e(v.uid)}">${e(tasto)} ›</button></div>`
+}
+
+/**
  * Le domande aperte di una voce: per ogni domanda (`--ask`) il suo testo e un tasto per opzione, con la
  * consigliata in evidenza; più domande, un gruppo per domanda. Con un bot nel menu «Send choices to» (`bot`)
  * un clic gli manda la scelta (regia.js, `regia.scelta` nel worker); senza, il clic non manda niente:
@@ -1071,11 +1094,12 @@ function esitoScelta(esito, opzione, bot, chi) {
 function domanda(v, dove, esiti, bot, verso) {
   const d = v.domanda
   const quesiti = quesitiDi(v)
-  if (!d || !(quesiti.length || d.contesto)) return `<p class="chiede muto">${T.coda.noQuestion}</p>`
-  if (!quesiti.length) return `<p class="contesto">${e(d.contesto)}</p>`
+  const cb = avvisoCreaBot(v, dove, verso)
+  if (!d || !(quesiti.length || d.contesto)) return cb || `<p class="chiede muto">${T.coda.noQuestion}</p>`
+  if (!quesiti.length) return `${cb}<p class="contesto">${e(d.contesto)}</p>`
   const molti = quesiti.length > 1
   const chi = v.bot || bot || ''
-  return `<div class="quesiti">${quesiti
+  return `${cb}<div class="quesiti">${quesiti
     .map((x, q) => {
       const fatti = esitiDomanda(v, q, x, esiti || {})
       const ferma = (es) => es && (es.stato === 'invio' || es.stato === 'inviata')
@@ -1095,23 +1119,26 @@ function domanda(v, dove, esiti, bot, verso) {
 }
 
 /**
- * Il menu «Send choices to», sotto «Decide now»: nessuno (il default: il clic copia e apre la chat) o uno
- * dei bot di Orca, per id. Sceglierne uno non manda niente: dice solo a chi va il prossimo clic su
+ * Il menu «Send choices to», sotto «Decide now»: nessuno (il default: il clic copia e apre la chat), il bot
+ * che ha la voce («the bot that asked»), o uno dei bot di Orca, per id. Sceglierne uno non manda niente: dice solo a chi va il prossimo clic su
  * un'opzione. Si salva nello storage del plugin (regia.js → `regia.botScelte` nel worker).
  */
+/** La voce «the bot that asked» del menu, come la salva il worker (`DI_CHI_CHIEDE` in src/norma.ts). */
+const DI_CHI_CHIEDE = 'owner'
+
 function menuScelte(q) {
   if (EDIZIONE.scelteAllaCoda) return ''
   const bots = (q.bot || []).filter((b) => !b.soloMotore && /^[0-9a-f-]{36}$/i.test(b.id))
   if (!bots.length) return ''
-  const scelto = q.invioScelte && q.invioScelte.id ? q.invioScelte.id.toLowerCase() : ''
-  return `<div class="invio-scelte"><label class="scegli" title="${e(T.coda.menuHint)}"><span class="suono">${T.coda.sendChoicesTo}</span><select data-bot-scelte data-k="bot-scelte"${scelto ? ' class="scelto"' : ''}><option value=""${scelto ? '' : ' selected'}>${T.coda.sendChoicesTo}: ${T.coda.nobody}</option>${bots.map((b) => `<option value="${e(b.id)}"${b.id.toLowerCase() === scelto ? ' selected' : ''}>${T.coda.sendChoicesTo}: ${e(b.nome)}${b.server && !b.nome.endsWith(`(${b.server.nome})`) ? ` (${e(b.server.nome)})` : ''}</option>`).join('')}</select></label></div>`
+  const scelto = q.invioScelte && q.invioScelte.suo ? DI_CHI_CHIEDE : q.invioScelte && q.invioScelte.id ? q.invioScelte.id.toLowerCase() : ''
+  return `<div class="invio-scelte"><label class="scegli" title="${e(T.coda.menuHint)}"><span class="suono">${T.coda.sendChoicesTo}</span><select data-bot-scelte data-k="bot-scelte"${scelto ? ' class="scelto"' : ''}><option value=""${scelto ? '' : ' selected'}>${T.coda.sendChoicesTo}: ${T.coda.nobody}</option><option value="${DI_CHI_CHIEDE}"${scelto === DI_CHI_CHIEDE ? ' selected' : ''}>${T.coda.sendChoicesTo}: ${T.coda.theBotThatAsked}</option>${bots.map((b) => `<option value="${e(b.id)}"${b.id.toLowerCase() === scelto ? ' selected' : ''}>${T.coda.sendChoicesTo}: ${e(b.nome)}${b.server && !b.nome.endsWith(`(${b.server.nome})`) ? ` (${e(b.server.nome)})` : ''}</option>`).join('')}</select></label></div>`
 }
 
 /** Dove si risponde a una voce: la chat del bot che ce l'ha. Se Orca non la trova (o non si sa dov'è), la sua scheda nella Panoramica. */
 const versoChat = (q, v) => {
   const nome = (v && v.bot) || q.coda.bot
   const chat = chatDi(q.bot.find((b) => b.nome === nome && (!v || (b.server?.via ?? '') === (v.server?.via ?? ''))))
-  return { azione: azApri(chat, 'bot:' + nome), dice: chat ? T.coda.answerIn(nome) : T.coda.goCard(nome) }
+  return { azione: azApri(chat, 'bot:' + nome), dice: chat ? T.coda.answerIn(nome) : T.coda.goCard(nome), inOrca: Boolean(chat) }
 }
 
 /**
@@ -1180,12 +1207,14 @@ export function coda(q, ora, vista = {}) {
   const chiuse = new Set(vista.chiuse || []), aperte = new Set(vista.aperte || [])
   const esiti = esitiDi(q, vista.esiti || {})
   const bot = botScelte(q)
+  // Il bot che riceve la scelta su una voce: quello del menu, o con «the bot that asked» quello della voce.
+  const botDi = (v) => botScelte(q, v)
   const fila = corsie(c, filtro, progetto)
   const quante = fila.reduce((n, x) => n + x.voci.length, 0)
 
   const decidi = prime.length
-    ? `<ol class="decidi">${prime.map((v) => decisione(v, ora, verso(v), esiti, bot)).join('')}</ol>
-      <p class="sola-lettura muto">${bot ? T.coda.choicesGo(e(bot)) : q.invioScelte && q.invioScelte.manca ? T.coda.choicesBotMissing(e(q.invioScelte.manca)) : T.coda.readOnly(c.diTutti ? T.coda.theBot : e(c.bot))}${c.aspettano > prime.length ? T.coda.otherWait(c.aspettano - prime.length) : ''}</p>`
+    ? `<ol class="decidi">${prime.map((v) => decisione(v, ora, verso(v), esiti, botDi(v))).join('')}</ol>
+      <p class="sola-lettura muto">${q.invioScelte && q.invioScelte.suo && !EDIZIONE.scelteAllaCoda ? T.coda.choicesGoOwner : bot ? T.coda.choicesGo(e(bot)) : q.invioScelte && q.invioScelte.manca ? T.coda.choicesBotMissing(e(q.invioScelte.manca)) : T.coda.readOnly(c.diTutti ? T.coda.theBot : e(c.bot))}${c.aspettano > prime.length ? T.coda.otherWait(c.aspettano - prime.length) : ''}</p>`
     : `<div class="quieto"><b>${T.coda.nothingToDecideToday}</b><span>${T.coda.whenChoice(c.diTutti ? T.coda.itShowsUp : T.coda.botPutsIt(e(c.bot)))}</span></div>`
 
   const tasto = (id, nome, n) => `<button type="button" data-filtro-coda="${id}" data-k="filtro:${id || 'tutto'}" aria-pressed="${filtro === id && (id || progetto === undefined)}">${nome} <b class="num">${n}</b></button>`
@@ -1197,7 +1226,7 @@ export function coda(q, ora, vista = {}) {
     const urgenti = [0, 1].map((p) => [p, x.voci.filter((v) => v.priorita === p).length]).filter(([, n]) => n)
     const id = 'corsia-' + (c.progetti.indexOf(x.progetto) + 1)
     return `<section class="corsia${chiusa ? ' chiusa' : ''}"><h3><button type="button" class="corsia-testa" data-corsia="${e(x.progetto)}" data-k="corsia:${e(x.progetto)}" aria-expanded="${chiusa ? 'false' : 'true'}" aria-controls="${id}"><span class="apre" aria-hidden="true">${chiusa ? '▸' : '▾'}</span><span class="nome taglia">${e(x.nome)}</span>${urgenti.length ? `<span class="urgenti">${urgenti.map(([p, n]) => `<span class="u" title="${n} ${PRIORITA[p]}"><span class="pal p${p}" aria-hidden="true"></span><span class="num">${n}</span><span class="suono"> ${PRIORITA[p]}</span></span>`).join('')}</span>` : ''}<span class="quanti num" title="${plurale(x.aperti, ...T.n.openItem)}">${x.voci.length === x.aperti ? x.aperti : T.coda.nOf(x.voci.length, x.aperti)}</span></button></h3>
-      <ol class="voci" id="${id}"${chiusa ? ' hidden' : ''}>${x.voci.map((v) => voceCorsia(v, ora, aperte.has(v.uid), verso(v), esiti, bot)).join('')}</ol></section>`
+      <ol class="voci" id="${id}"${chiusa ? ' hidden' : ''}>${x.voci.map((v) => voceCorsia(v, ora, aperte.has(v.uid), verso(v), esiti, botDi(v))).join('')}</ol></section>`
   }
   const vuoto = `<div class="quieto"><b>${NIENTE[filtro]}${progetto === undefined ? '' : T.coda.inLane(e(nomeCorsia(progetto)))}</b><span><button type="button" class="collega" data-filtro-coda="">${T.coda.showWhole}</button></span></div>`
 
@@ -1636,7 +1665,7 @@ function mappa(stanze, largo, dati) {
 function schedaAgente(a, stanza, dati) {
   const k = chiave(a.stato)
   const bot = a.bot ? dati.q.bot.find((b) => b.nome.toLowerCase() === a.nome.toLowerCase()) : null
-  const bersaglio = (bot && chatDi(bot)) || { percorso: a.cartella, terminale: a.terminale, server: a.server }
+  const bersaglio = versoAgente(a, bot)
   const secondi = a.daSecondi ?? (a.da ? (dati.ora - a.da) / 1000 : null)
   const fa = a.stato === 'aspetta te' && a.domanda ? a.domanda : a.dettaglio
   const tipo = cheCosa(a, dati.q)
@@ -1670,4 +1699,4 @@ export function incroci(q) {
     ${comeSiLegge(T.incroci.rule)}`
 }
 
-CTX.usa({ azApri, chatDi, chiaveIcona, comeSiLegge, dici, durata, e, fa, fornitoreDi, gettoni, gruppiTabellone, info, oraDi, plurale, ritratto, suaDi })
+CTX.usa({ azApri, chiaveIcona, comeSiLegge, dici, durata, e, fa, fornitoreDi, gettoni, gruppiTabellone, info, oraDi, plurale, ritratto, suaDi, versoAgente })
