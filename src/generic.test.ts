@@ -4,7 +4,7 @@
 import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
 import { readFileSync } from 'node:fs'
 import { BOTS, HOME, demoCli, demoHomes, demoSandbox, demoState } from '../demo/demo.mjs'
-import { argomentiDi, cliDiLinux, cliDiWindows, COMANDI, envPerLaCli, eseguibileBuono, eseguibiliCli, leggiCliAGiri, leggiMascotta, leggiSandbox, mascotteOrca, memoriaCli, ORCA_APP, RIPROVA_BOT_MS, RIPROVA_SERVER_MS, type Dipendenze, type Posto } from './fonti'
+import { argomentiDi, argomentiSforzo, cliDiLinux, cliDiWindows, COMANDI, envPerLaCli, eseguibileBuono, eseguibiliCli, leggiCliAGiri, leggiMascotta, leggiSandbox, mascotteOrca, memoriaCli, ORCA_APP, RIPROVA_BOT_MS, RIPROVA_SERVER_MS, RIPROVA_SFORZO_MS, SCADENZA_SFORZO_MS, SFORZI_INSIEME, type Dipendenze, type Posto } from './fonti'
 import { componi, componiCoda, leggiTitolo, normaCli, normaMotore, normaSandbox, offertaCreaBot, orchestratoreTra, ordinaProgetti, proveFinite, serverDi, testoAvviso, voceBarra } from './norma'
 import { impostazioniDa, NEUTRE, NOME, type Opzioni } from './opzioni'
 import { avvia, deactivate, GIRO_A_RIPOSO_MS, GIRO_CLI_MS } from './worker'
@@ -839,11 +839,11 @@ test('worker, nothing configured: a full picture, no state file looked for, read
   assert.deepEqual([q.fonti.motore.spento, q.fonti.motore.ok, q.fonti.motore.errore], [true, false, null])
   assert.ok(f.letti.every((p) => /\/\.orca\/bots\/[a-z]+\/bot\.json$/.test(p)), f.letti.join())
   assert.ok(f.guardati.every((c) => c.startsWith(HOME + '/.orca/bots')), f.guardati.join())
-  // Only the fixed list of read commands, each with --json, and a bot only by its id.
+  // Only the fixed list of read commands, each with --json, a bot only by its id and a dispatch only by its id.
   const ammessi = Object.values(COMANDI).map((c) => c.filter((a) => a !== '{bot}').join(' '))
   for (const argomenti of f.lanci) {
     assert.equal(argomenti.at(-1), '--json')
-    const senzaBot = argomenti.filter((a) => a !== '--json' && !/^[0-9a-f-]{36}$/.test(a)).join(' ')
+    const senzaBot = argomenti.map((a, n) => (argomenti[n - 1] === '--dispatch' && /^ctx_demo_[a-z0-9]+$/.test(a) ? '{consegna}' : a)).filter((a) => a !== '--json' && !/^[0-9a-f-]{36}$/.test(a)).join(' ')
     assert.ok(ammessi.includes(senzaBot), argomenti.join(' '))
   }
   // Only these host methods: nothing that writes to a terminal, starts an agent or reads automations.
@@ -905,9 +905,11 @@ test('worker: the pause runs from the end of a slow round, and an Orca event add
   let ora = NOW
   f.dip.adesso = () => ora
   const lancia = f.dip.lancia
-  // Every command takes a second: a round takes far longer than the four-second pause.
+  // Every command of the round takes a second: a round takes far longer than the four-second pause. The effort of the
+  // orchestration workers (`worker-show`) is asked in the background, alongside: it does not hold the round, and its
+  // seconds are not added to the clock here, or they would count twice.
   f.dip.lancia = async (eseguibile, argomenti, scadenza) => {
-    ora += 1000
+    if (argomenti[1] !== 'worker-show') ora += 1000
     return lancia(eseguibile, argomenti, scadenza)
   }
   // The settings can be held back: the moment when a round has started and has not read anything yet.
@@ -1114,7 +1116,7 @@ test('worker, a paired server picked in the menu: its bots, workspaces, messages
   assert.deepEqual(f.lanci.filter((a) => !a.includes('--environment') && a.includes('--bot')), [])
   // Still only the fixed list of read commands, with the server's name as the only addition.
   const ammessi = Object.values(COMANDI).map((c) => c.filter((a) => a !== '{bot}').join(' '))
-  for (const a of f.lanci) assert.ok(ammessi.includes(a.filter((x, n) => x !== '--json' && x !== '--environment' && a[n - 1] !== '--environment' && !/^[0-9a-f-]{36}$/.test(x)).join(' ')), a.join(' '))
+  for (const a of f.lanci) assert.ok(ammessi.includes(a.map((x, n) => (a[n - 1] === '--dispatch' ? '{consegna}' : x)).filter((x, n) => x !== '--json' && x !== '--environment' && a[n - 1] !== '--environment' && !/^[0-9a-f-]{36}$/.test(x)).join(' ')), a.join(' '))
   assert.deepEqual(f.invii, [])
   // On Linux the CLI is the first of the list of this system: nothing called plain `orca` was run.
   assert.deepEqual([...new Set(f.eseguibili)], [eseguibiliCli('', HOME, f.dip.posto)[0]])
@@ -2446,4 +2448,182 @@ test('the proposed bot is named only from --name or from the bold text near "pro
   assert.equal(offertaCreaBot({ status: 'needs_you', question: { text: 'Create bot card, or assign?' } }, { evento: 'e1', contesto: '', chiede: 'Assign or create?', domande: [{ chiede: 'Assign or create?', opzioni: [{ etichetta: 'Assign', dettaglio: '' }, { etichetta: 'Create bot', dettaglio: '' }], consigliata: 0, multi: false }] }), null)
   // Orca does not send a structured offer: such a field alone is nothing.
   assert.equal(offertaCreaBot({ status: 'needs_you', botCreateOffer: { proposal: { name: 'Quill' } } }, null), null)
+})
+// The effort of the orchestration workers: `worker-show --full`, in the background, once per dispatch.
+const DISPATCH_DEMO = ['ctx_demo_p2', 'ctx_demo_11', 'ctx_demo_n1', 'ctx_demo_9', 'ctx_demo_j3', 'ctx_demo_7']
+/** The dispatches `worker-show` was launched for, in order. */
+const mostrati = (lanci: string[][]) => lanci.filter((a) => a[1] === 'worker-show').map((a) => a[3])
+/** Lets every answer already given reach the plugin: the effort calls are not awaited by anyone. */
+const sfoga = () => new Promise((r) => setTimeout(r, 0))
+
+test('worker-show takes a dispatch id and nothing else, and only through its own function', () => {
+  assert.deepEqual(argomentiSforzo('ctx_demo_n1'), ['orchestration', 'worker-show', '--dispatch', 'ctx_demo_n1', '--full', '--json'])
+  for (const x of ['', '-x', '--help', 'a b', 'ctx;rm', 'ctx/../x', 'ctx\n', 'x'.repeat(81)]) assert.throws(() => argomentiSforzo(x), /invalid dispatch id/)
+  assert.throws(() => argomentiDi('sforzo'), /argomentiSforzo/)
+})
+
+test('the effort of a worker is asked once per dispatch, in the background, and comes in with the next round', async () => {
+  const f = finte()
+  const demo = f.dip.lancia
+  const scadenze: (number | undefined)[] = []
+  f.dip.lancia = (e, a, s) => {
+    if (a[1] === 'worker-show') scadenze.push(s)
+    return demo(e, a, s)
+  }
+  const mem = memoriaCli()
+  // The round does not wait for it: nothing yet.
+  assert.equal((await leggiCliAGiri(f.dip, '', mem, { tutto: true })).sforzi, undefined)
+  await sfoga()
+  const due = await leggiCliAGiri(f.dip, '', mem, { quanti: 1 })
+  const x = (sforzo: string, agente = 'claude') => ({ agente, sforzo, conModello: true })
+  // `p2` and `n1` reuse a worker: their launch names nothing, and that is passed on too (`modelliWorker` fills it in).
+  const riuso = (agente: string) => ({ agente, sforzo: '' })
+  assert.deepEqual(due.sforzi, { ctx_demo_p2: riuso('codex'), ctx_demo_11: x('high', 'codex'), ctx_demo_n1: riuso('claude'), ctx_demo_9: x('xhigh'), ctx_demo_j3: x('medium'), ctx_demo_7: x('medium') })
+  // More rounds, full ones too: the effort of a dispatch does not change, and nobody asks again.
+  for (const tutto of [true, false, false]) {
+    await leggiCliAGiri(f.dip, '', mem, { tutto, quanti: 1 })
+    await sfoga()
+  }
+  assert.deepEqual([...mostrati(f.lanci)].sort(), [...DISPATCH_DEMO].sort())
+  assert.deepEqual(scadenze, DISPATCH_DEMO.map(() => SCADENZA_SFORZO_MS))
+})
+
+test('at most two worker-show at a time, and a round never waits for them', async () => {
+  const f = finte()
+  const demo = f.dip.lancia
+  const chiesti: string[] = []
+  const appese: (() => void)[] = []
+  f.dip.lancia = (e, a, s) => {
+    if (a[1] !== 'worker-show') return demo(e, a, s)
+    chiesti.push(a[3])
+    return new Promise<string>((r) => appese.push(() => r(demo(e, a, s))))
+  }
+  const mem = memoriaCli()
+  const giro = await Promise.race([leggiCliAGiri(f.dip, '', mem, { tutto: true }), new Promise<string>((r) => setTimeout(() => r('held'), 1500))])
+  assert.notEqual(giro, 'held')
+  assert.equal(chiesti.length, SFORZI_INSIEME)
+  // Those in flight are not asked again by the next round.
+  await leggiCliAGiri(f.dip, '', mem, { quanti: 1 })
+  assert.equal(chiesti.length, SFORZI_INSIEME)
+  // One answers: the next in line starts, and it is still two at a time.
+  appese.shift()!()
+  await sfoga()
+  assert.equal(chiesti.length, SFORZI_INSIEME + 1)
+  assert.equal(mem.sforziInVolo.size, SFORZI_INSIEME)
+  while (appese.length) {
+    appese.shift()!()
+    await sfoga()
+  }
+  assert.deepEqual([...chiesti].sort(), [...DISPATCH_DEMO].sort())
+  assert.equal((await leggiCliAGiri(f.dip, '', mem, { quanti: 1 })).sforzi?.ctx_demo_7?.sforzo, 'medium')
+})
+
+test('a worker-show that does not answer is asked again after a minute; one Orca refuses is not asked again', async () => {
+  const f = finte()
+  const demo = f.dip.lancia
+  let muto = true
+  let ora = NOW
+  f.dip.adesso = () => ora
+  f.dip.lancia = async (e, a, s) => {
+    if (a[1] === 'worker-show' && a[3] === 'ctx_demo_n1') {
+      f.lanci.push(a)
+      return JSON.stringify({ ok: false, error: { code: 'not_found', message: 'No dispatch ctx_demo_n1' } })
+    }
+    if (a[1] === 'worker-show' && muto) {
+      f.lanci.push(a)
+      throw Object.assign(new Error('Command failed'), { killed: true, signal: 'SIGTERM' })
+    }
+    return demo(e, a, s)
+  }
+  const volte = () => [mostrati(f.lanci).filter((x) => x === 'ctx_demo_p2').length, mostrati(f.lanci).filter((x) => x === 'ctx_demo_n1').length]
+  const mem = memoriaCli()
+  await leggiCliAGiri(f.dip, '', mem, { tutto: true })
+  await sfoga()
+  assert.deepEqual(volte(), [1, 1])
+  // Before the minute is up, neither is asked again.
+  ora += RIPROVA_SFORZO_MS - 1000
+  await leggiCliAGiri(f.dip, '', mem, { quanti: 1 })
+  await sfoga()
+  assert.deepEqual(volte(), [1, 1])
+  // After it, the one that did not answer is asked again, and answers; the one Orca refused is not.
+  muto = false
+  ora += 2000
+  await leggiCliAGiri(f.dip, '', mem, { quanti: 1 })
+  await sfoga()
+  assert.deepEqual(volte(), [2, 1])
+  const g = await leggiCliAGiri(f.dip, '', mem, { quanti: 1 })
+  assert.equal(g.sforzi?.ctx_demo_11?.sforzo, 'high')
+  assert.deepEqual(g.sforzi?.ctx_demo_p2, { agente: 'codex', sforzo: '' })
+  assert.equal(g.sforzi?.ctx_demo_n1, undefined)
+})
+
+test('the effort is asked only for workers of this computer that say what they run on, never on a paired server', async () => {
+  const f = dueComputer()
+  const giu = f.dip.lancia
+  const mostra = { worker: { startOptions: { launch: { effective: { agent: 'claude', effort: 'high' } } } } }
+  f.dip.lancia = async (e, a, s) => {
+    const qui = !a.includes('--environment')
+    if (a[1] === 'worker-list' && qui) {
+      // No `agent`: the panel has nothing to show it with. Not a dispatch id: it never goes into a command.
+      return JSON.stringify({ ok: true, result: { workers: [{ dispatchId: 'ctx_local_1', terminal: 't1', terminalState: 'active', agent: 'claude/claude-opus-5-5' }, { dispatchId: 'ctx_local_2', terminal: 't2', terminalState: 'active' }, { dispatchId: '-ctx', terminal: 't3', terminalState: 'active', agent: 'claude/claude-opus-5-5' }] } })
+    }
+    if (a[1] === 'worker-list') {
+      f.lanci.push(a)
+      return JSON.stringify({ ok: true, result: { workers: [{ dispatchId: 'ctx_hub_1', terminal: 'term_on_server', terminalState: 'active', agent: 'claude/claude-opus-5-5' }] } })
+    }
+    if (a[1] === 'worker-show') {
+      f.lanci.push(a)
+      return JSON.stringify({ ok: true, result: mostra })
+    }
+    return giu(e, a, s)
+  }
+  const mem = memoriaCli()
+  await leggiCliAGiri(f.dip, '', mem, { tutto: true, server: 'hub' })
+  await sfoga()
+  const g = await leggiCliAGiri(f.dip, '', mem, { quanti: 1, server: 'hub' })
+  // The server's worker was read, and it is not asked about.
+  assert.ok((g.operai ?? []).some((w: any) => w.dispatchId === 'ctx_hub_1'))
+  assert.deepEqual(mostrati(f.lanci), ['ctx_local_1'])
+  assert.deepEqual(g.sforzi, { ctx_local_1: { agente: 'claude', sforzo: 'high' } })
+})
+
+test('the picture the worker sends carries the effort: on the cards, on the queue and on the children of the bots', async () => {
+  const f = finte()
+  const { worker } = await monta(f)
+  await worker.request('regia.aggiorna')
+  await sfoga()
+  const q = await worker.request('regia.aggiorna')
+  const rate = q.progetti.flatMap((p: any) => p.agenti).find((a: any) => a.terminale === 'term_demo_rate')
+  assert.deepEqual([rate.modello, rate.sforzo], ['claude-opus-5-5', 'xhigh'])
+  const voce = q.coda.voci.find((v: any) => v.bot === 'Nova' && v.stato === 'in_progress')
+  assert.deepEqual(voce?.lavora, { agente: 'Claude Code', modello: 'claude-opus-5-5', sforzo: 'xhigh' })
+  const figli = q.bot.flatMap((b: any) => b.figli ?? [])
+  assert.ok(figli.some((x: any) => x.sforzo === 'xhigh'), JSON.stringify(figli.map((x: any) => [x.nome, x.modello, x.sforzo])))
+  // Six dispatches, six calls, however many rounds.
+  await worker.request('regia.aggiorna')
+  await sfoga()
+  assert.equal(mostrati(f.lanci).length, DISPATCH_DEMO.length)
+})
+
+test('what is known of a dispatch is forgotten once worker-list no longer lists it, and nothing listed is asked twice', async () => {
+  const f = finte()
+  const demo = f.dip.lancia
+  let senza = false
+  f.dip.lancia = async (e, a, s) => {
+    if (senza && a[1] === 'worker-list') {
+      const tutti = JSON.parse(await demo(e, a, s))
+      return JSON.stringify({ ok: true, result: { workers: tutti.result.workers.filter((w: any) => w.dispatchId !== 'ctx_demo_7') } })
+    }
+    return demo(e, a, s)
+  }
+  const mem = memoriaCli()
+  await leggiCliAGiri(f.dip, '', mem, { tutto: true })
+  await sfoga()
+  assert.equal(mem.sforzi.size, DISPATCH_DEMO.length)
+  senza = true
+  await leggiCliAGiri(f.dip, '', mem, { tutto: true })
+  await sfoga()
+  assert.equal(mem.sforzi.has('ctx_demo_7'), false)
+  assert.equal(mem.sforzi.size, DISPATCH_DEMO.length - 1)
+  assert.equal(mostrati(f.lanci).length, DISPATCH_DEMO.length)
 })

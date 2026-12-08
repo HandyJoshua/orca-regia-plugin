@@ -1,6 +1,9 @@
 /* Stile del pannello: un design system scuro, da terminale.
    Token, bordi, barre, cartellini e animazioni vengono da lì. Il design system è scuro: il pannello
-   resta in questi colori anche col tema chiaro di Orca, quindi qui non si leggono le variabili --orca-*. */
+   resta in questi colori anche col tema chiaro di Orca, quindi qui non si leggono le variabili --orca-*.
+   Questo è il template di colore «Classic»; gli altri (Orca, Terminal, High contrast) ridefiniscono gli
+   stessi token in colors.css. I pochi colori che i template cambiano e Classic no (ombre, semaforo, righe
+   delle foto, tinta delle foto, segno di Grok) sono `var(--x, <valore di Classic>)`: senza template, sono quelli di prima. */
 :root {
   --bg: #050c0a; --pan: #08130f; --pan2: #0b1a15; --riga: #1b4638; --riga2: #12312a;
   --menta: #7fe7c4; --menta2: #4fb596; --tenue: #6c9889; --spento: #3d6a5c; --testo: #d3ece2;
@@ -24,6 +27,7 @@ html.light {
   --p0: #c81e3a; --p1: #b85c00; --p2: #8a7a00;
   --sup: #ffffff; --velo: #ffffffd0; --fumetto: #fffffff7; --testata: #e4ece8; --sopra: #e3f1ec; --riga-piede: #e4ece8;
   --trama: #c9dbd3; --guasto-f: #fbe9e755; --avviso-f: #fdf1e055; --lume: #06261c; --alone1: #cfe9df66; --alone2: #f4e6d244;
+  --inverti: invert(1);
   color-scheme: light;
 }
 * { box-sizing: border-box; }
@@ -47,8 +51,8 @@ button { background: none; border: 0; padding: 0; cursor: pointer; text-align: i
 /* Barra della finestra e schede */
 .testa { position: sticky; top: 0; z-index: 5; background: var(--fondo); }
 .barra { display: flex; align-items: center; gap: 7px; padding: 8px 12px; background: var(--testata); color: var(--spento); font-size: 11.5px; }
-.barra i { width: 10px; height: 10px; border-radius: 50%; background: #f25f57; flex: none; }
-.barra i:nth-child(2) { background: #f8bc2f; } .barra i:nth-child(3) { background: #2bc840; }
+.barra i { width: 10px; height: 10px; border-radius: 50%; background: var(--sem1, #f25f57); flex: none; }
+.barra i:nth-child(2) { background: var(--sem2, #f8bc2f); } .barra i:nth-child(3) { background: var(--sem3, #2bc840); }
 .barra h1 { flex: 1; min-width: 0; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .aggiorna { color: var(--tenue); white-space: nowrap; flex: none; }
 .aggiorna:hover { color: var(--menta); }
@@ -83,7 +87,7 @@ button { background: none; border: 0; padding: 0; cursor: pointer; text-align: i
 .tab-forn:empty { display: none; }
 .tab-altri { display: inline-flex; margin-left: auto; flex: none; border-left: 1px solid var(--riga2); }
 /* L'elenco sotto un numero: sta sopra la pagina, non la sposta. */
-.tab-chi { position: absolute; left: 0; right: 0; top: 100%; z-index: 6; background: var(--fumetto); border: 1px solid var(--c); border-top: 0; box-shadow: 0 10px 26px #000c; padding: 7px 8px 8px; max-height: min(60vh, 420px); overflow: auto; }
+.tab-chi { position: absolute; left: 0; right: 0; top: 100%; z-index: 6; background: var(--fumetto); border: 1px solid var(--c); border-top: 0; box-shadow: 0 10px 26px var(--ombra, #000c); padding: 7px 8px 8px; max-height: min(60vh, 420px); overflow: auto; }
 .tab-chi-t { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 2px 12px; color: var(--testo); margin-bottom: 5px; }
 .tab-chi ul { display: grid; gap: 2px; }
 .tab-chi > .muto { margin-top: 5px; }
@@ -100,8 +104,9 @@ button { background: none; border: 0; padding: 0; cursor: pointer; text-align: i
    segno respira con `scale()` (uguale sui due assi) e opacità; con prefers-reduced-motion resta fermo. */
 .marchio { display: inline-flex; align-items: center; gap: 4px; flex: none; vertical-align: middle; }
 .marchio img { width: var(--m, 14px); height: var(--m, 14px); display: block; object-fit: contain; filter: none; image-rendering: pixelated; }
-/* Il segno di Grok CLI è bianco, come nel terminale; sulla carta chiara è nero (la versione monocromatica scura). */
-html.light .marchio.m-grok img { filter: invert(1); }
+/* Il segno di Grok CLI è bianco, come nel terminale; sulla carta chiara è nero (la versione monocromatica scura):
+   --inverti è `invert(1)` nei colori chiari. */
+.marchio.m-grok img { filter: var(--inverti, none); }
 /* Il «>_» di Codex CLI: caratteri del terminale, come li scrive la CLI, nel carattere a spaziatura fissa. */
 .marchio .segno-m { display: inline-block; font: 700 calc(var(--m, 14px) * 0.86)/1 var(--mono); color: var(--testo); white-space: nowrap; }
 .marchio svg { width: calc(var(--m, 14px) * 0.72); height: calc(var(--m, 14px) * 0.72); display: block; fill: currentColor; }
@@ -117,7 +122,7 @@ html.light .marchio.m-grok img { filter: invert(1); }
 .carta.ferma .pfp .cart.marca { display: block; --m: 9px; bottom: -7px; }
 /* Il segno dentro il cartellino non prende il filtro delle foto profilo. */
 .pfp .cart .marchio img, .pfp.rotta .cart .marchio:not(.rotta) img { display: block; filter: none; object-fit: contain; width: var(--m, 14px); height: var(--m, 14px); }
-html.light .pfp .cart .marchio.m-grok img { filter: invert(1); }
+.pfp .cart .marchio.m-grok img, .pfp.rotta .cart .marchio.m-grok:not(.rotta) img { filter: var(--inverti, none); }
 .legenda button .marchio { --m: 13px; margin-right: -1px; }
 .stat .marchio { --m: 13px; }
 .tab-n b.sale { animation: sale 0.7s cubic-bezier(0.16, 1, 0.3, 1); }
@@ -239,8 +244,8 @@ h2 small.num { margin-left: auto; color: var(--testo); font-weight: 600; font-si
 .pfp { --lato: 56px; position: relative; display: block; flex: none; width: var(--lato); height: var(--lato); border: 1.5px solid var(--c, var(--menta2)); background: var(--pan2); }
 .pfp .vetro { position: absolute; inset: 0; overflow: hidden; display: grid; place-items: center; }
 .pfp img { width: 100%; height: 100%; display: block; object-fit: cover; filter: grayscale(1) contrast(1.2); }
-.pfp.foto .vetro::after { content: ""; position: absolute; inset: 0; background: var(--menta); mix-blend-mode: multiply; }
-.pfp.foto::after { content: ""; position: absolute; inset: 0; background: repeating-linear-gradient(0deg, #04100c4d 0 1px, transparent 1px 3px); pointer-events: none; }
+.pfp.foto .vetro::after { content: ""; position: absolute; inset: 0; background: var(--tinta, var(--menta)); mix-blend-mode: multiply; }
+.pfp.foto::after { content: ""; position: absolute; inset: 0; background: repeating-linear-gradient(0deg, var(--scansione, #04100c4d) 0 1px, transparent 1px 3px); pointer-events: none; }
 .pfp .ico { width: 62%; height: 62%; }
 .pfp.foto .ico, .pfp.rotta img, .pfp.rotta .vetro::after { display: none; }
 .pfp.foto.rotta .ico { display: block; }
@@ -781,7 +786,7 @@ h2 + .zona { border-top: 0; padding-top: 0; }
 .vai-coda:hover { text-decoration: underline; }
 .vai-coda:active { color: var(--testo); }
 /* Il riquadro che compare sopra nodi e fili: chi, cosa, quanti messaggi. */
-.fumetto { position: fixed; z-index: 20; left: 0; top: 0; max-width: min(250px, calc(100vw - 8px)); display: grid; gap: 1px; padding: 6px 9px; background: var(--fumetto); border: 1px solid var(--menta2); box-shadow: 0 6px 22px #000b; font-size: 11px; color: var(--testo); pointer-events: none; overflow-wrap: anywhere; }
+.fumetto { position: fixed; z-index: 20; left: 0; top: 0; max-width: min(250px, calc(100vw - 8px)); display: grid; gap: 1px; padding: 6px 9px; background: var(--fumetto); border: 1px solid var(--menta2); box-shadow: 0 6px 22px var(--ombra, #000b); font-size: 11px; color: var(--testo); pointer-events: none; overflow-wrap: anywhere; }
 .fumetto b { color: var(--menta); letter-spacing: 0.03em; }
 .fumetto .fa { color: var(--tenue); margin-top: 3px; padding-top: 3px; border-top: 1px dashed var(--riga2); }
 /* Dove porta un clic si accende un attimo. Con prefers-reduced-motion il bordo resta fermo e poi sparisce. */
@@ -966,10 +971,10 @@ b.blk { color: var(--rosso); font-weight: 700; display: inline-block; }
 /* la scheda di una prova: sotto ogni vista, attaccata al fondo come quella di un agente */
 .prova:empty { display: none; }
 .prova { position: sticky; bottom: 34px; z-index: 5; width: 100%; max-width: 1240px; margin: 0 auto; padding: 0 12px 4px; }
-.scheda-prova { background: var(--fumetto); padding: 0; box-shadow: 0 -10px 26px #000a; }
-html.light .scheda-prova { box-shadow: 0 -8px 22px #10231c22; }
-.scheda-prova.acceso { box-shadow: 0 0 0 1px var(--menta) inset, 0 -10px 26px #000a; }
-html.light .scheda-prova.acceso { box-shadow: 0 0 0 1px var(--menta) inset, 0 -8px 22px #10231c22; }
+.scheda-prova { background: var(--fumetto); padding: 0; box-shadow: 0 -10px 26px var(--ombra, #000a); }
+html.light .scheda-prova { box-shadow: 0 -8px 22px var(--ombra, #10231c22); }
+.scheda-prova.acceso { box-shadow: 0 0 0 1px var(--menta) inset, 0 -10px 26px var(--ombra, #000a); }
+html.light .scheda-prova.acceso { box-shadow: 0 0 0 1px var(--menta) inset, 0 -8px 22px var(--ombra, #10231c22); }
 .prova-corpo { display: grid; gap: 8px; padding: 14px 12px 10px; max-height: min(64vh, 560px); overflow: auto; }
 .scheda-prova .chiudi { position: absolute; top: 6px; right: 8px; color: var(--tenue); padding: 2px 5px; }
 .scheda-prova .chiudi:hover { color: var(--testo); }

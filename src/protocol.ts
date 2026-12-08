@@ -10,6 +10,10 @@ export type AgenteScheda = {
   da: number | null
   worker: boolean
   terminale: string | null
+  /** Il modello, com'è in `orchestration worker-list` (`claude-opus-5-5`). Assente: non si sa. */
+  modello?: string
+  /** Lo sforzo con cui Orca l'ha avviato, da `orchestration worker-show` (`xhigh`). Assente: non si sa. */
+  sforzo?: string
 }
 
 export type Scheda = {
@@ -131,7 +135,8 @@ export type Bot = {
     creaBot?: OffertaBot
     /** Il titolo della chat dell'item, solo per una voce con `creaBot`: un indizio nell'avviso. */
     chatTitolo?: string
-    consegne: { titolo: string; stato: string; inizio: number | null; fine: number | null; esito: string }[]
+    /** `agente`, `modello` e `sforzo`: del worker della consegna, da `orchestration worker-list` e `worker-show`. Assenti: non si sa. */
+    consegne: { titolo: string; stato: string; inizio: number | null; fine: number | null; esito: string; agente?: string; modello?: string; sforzo?: string }[]
     ultimaAttivita: number | null
     /** Quando è nato l'item. L'ultima attività non dice l'età: un item ritoccato per riordinarlo sembrerebbe nuovo. */
     nato?: number | null
@@ -164,6 +169,10 @@ export type Figlio = {
   stato: 'lavoro' | 'aspetta' | 'finito' | 'errore' | 'fermo'
   /** Il tipo di agente in parole («Claude Code»). Vuoto: non si sa. */
   agente: string
+  /** Il modello, da `orchestration worker-list`. Assente: non si sa. */
+  modello?: string
+  /** Lo sforzo, da `orchestration worker-show`. Assente: non si sa. */
+  sforzo?: string
   /** Un sub-agente visto nell'ultimo file di stato, che ora è fermo: c'era allora, adesso non si sa. */
   vecchio?: boolean
   da: number | null
@@ -267,6 +276,11 @@ export type VoceCoda = {
   da: number | null
   /** Chi ci lavora, quando si capisce: il worker con una consegna in corso o il progetto del titolo. */
   chi: string
+  /**
+   * Il worker della consegna in corso: il tipo di agente in parole e il modello, da `orchestration worker-list`, e lo
+   * sforzo da `worker-show`. Assente: nessuna consegna in corso. Con `agente` e `modello` vuoti: c'è, ma non si sa su cosa gira.
+   */
+  lavora?: { agente: string; modello: string; sforzo?: string }
   /**
    * Dal titolo, quando è scritto così: `<pallino> <Progetto> · <cosa> · ⏰ <gg/mm hh:mm>`.
    * 0 🔴 oggi o scaduto, 1 🟠 entro 3 giorni, 2 🟡 questa settimana, 3 ⚪ quando capita. Una scadenza di oggi
@@ -373,6 +387,13 @@ export type Prova = {
   finita?: number
 }
 
+/**
+ * La pagina per il telefono (src/web.ts), quando l'interruttore «Phone page» di «[ prefs ]» è acceso; spenta (il default)
+ * il quadro non ha `telefono`. `lettura`: la pagina legge e basta. `tocchi`: dalla pagina anche le opzioni della coda
+ * e «open», come i clic nel pannello. `origine` è l'indirizzo senza la chiave; `errore`, perché non si serve.
+ */
+export type Telefono = { modo: 'lettura' | 'tocchi'; origine?: string; errore?: string }
+
 export type Quadro = {
   quando: number
   /** Le animazioni sono spente nelle impostazioni: il pannello si comporta come con «riduci movimento». */
@@ -397,6 +418,8 @@ export type Quadro = {
   invioScelte?: { bot: string; id: string } | { manca: string } | { suo: true } | null
   /** La scelta del menu «Paired servers». Senza: spento, e si legge solo questo computer. */
   serverScelto?: ServerScelto
+  /** La pagina per il telefono, se il menu «Phone page» è acceso. */
+  telefono?: Telefono
   fonti: Fonti
   conteggi: { agenti: number; lavoro: number; aspettano: number; errori: number; incroci: number }
   /** Tutto quello che aspetta una risposta, anche fuori dalla coda: serve agli avvisi. */
@@ -437,6 +460,10 @@ declare module 'orca' {
      * dal pannello. `manca`: non è ancora stato scritto (la prova gira) o non c'è; `sconosciuta`: quell'id non è nel quadro.
      */
     'regia.registro': { input: { prova: string }; output: { stato: 'pronto' | 'manca' | 'sconosciuta'; nome: string; testo: string } }
+    /** Il menu «Phone page»: spenta (''), sola lettura o anche i tocchi. Si salva nello storage del plugin. Solo dal pannello di Orca. */
+    'regia.telefono': { input: { modo: '' | Telefono['modo'] }; output: { telefono: Telefono | null } | { errore: string } }
+    /** «open here»: apre la pagina in una scheda del browser del workspace in primo piano. Solo dal pannello di Orca. */
+    'regia.telefonoApri': { input: { workspace?: string } | null; output: { aperto: boolean; workspace?: string; come?: 'riusata' | 'nuova'; motivo?: string } }
   }
   interface PluginPanelEvents {
     /** Il quadro è cambiato: il pannello lo richiede con regia.quadro. */

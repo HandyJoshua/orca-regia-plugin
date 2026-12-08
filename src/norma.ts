@@ -449,9 +449,158 @@ export function serverSceltoDa(x: unknown): import('./protocol').ServerScelto | 
 /** Il server `via` è tra quelli che si leggono, con quella scelta? */
 export const serverLetto = (scelta: string | null | undefined, via: string): boolean => via !== '' && (scelta === '*' || scelta === via)
 
+// ---------- piattaforma e modello dei worker, da `orchestration worker-list` ----------
+
+/**
+ * Su cosa gira un worker: il tipo di agente com'è in Orca (`claude`), il modello (`claude-opus-5-5`; vuoto: non si sa) e
+ * lo sforzo (`xhigh`), quando `orchestration worker-show` l'ha dato per quella consegna (vedi `SforzoWorker`).
+ */
+export type ModelloWorker = { agente: string; modello: string; sforzo?: string }
+
+/**
+ * Lo sforzo (effort) con cui Orca ha avviato il worker di una consegna: `launch.effective` di `orchestration worker-show
+ * --full`, col tipo di agente di quel lancio. Lo legge fonti.ts, una volta per consegna, e lo passa in `CliGrezza.sforzi`.
+ * `sforzo` vuoto: il lancio non ne nomina uno. Succede quando la consegna riusa un worker già acceso (Orca non lancia
+ * niente, e su un terminale riusato `--model` e `--effort` non si applicano), e quando il worker è partito coi default.
+ * `conModello`: il lancio ha scelto un modello, quindi è un lancio vero, e uno sforzo che non nomina è il default.
+ */
+export type SforzoWorker = { agente: string; sforzo: string; conModello?: true }
+
+/** Lo stesso modello scritto in due modi (`opus-5-5`, `claude-opus-5-5[1m]`) dà lo stesso id. */
+const idModello = (x?: string): string => String(x ?? '').trim().toLowerCase().replace(/^claude-/, '').replace(/\[[^\]]*\]$/, '')
+
+/** Uno sforzo come lo scrive Orca: una parola corta (`low`, `medium`, `high`, `xhigh`, `max`, `minimal`…). Altro non entra. */
+const ID_SFORZO = /^[a-z][a-z0-9_-]{0,15}$/
+
+/** `launch.effective` di una risposta di `worker-show --full`: tipo di agente, sforzo (anche vuoto) e se c'è un modello; null se non tornano. */
+export function leggiSforzo(risultato: unknown): SforzoWorker | null {
+  const l = (risultato as Grezzo)?.worker?.startOptions?.launch?.effective
+  const agente = typeof l?.agent === 'string' ? l.agent.trim().toLowerCase() : ''
+  const sforzo = typeof l?.effort === 'string' ? l.effort.trim().toLowerCase() : ''
+  if (!/^[a-z0-9][a-z0-9._-]{0,23}$/.test(agente) || (sforzo && !ID_SFORZO.test(sforzo))) return null
+  return { agente, sforzo, ...(typeof l?.model === 'string' && l.model.trim() ? { conModello: true as const } : {}) }
+}
+
+/** L'id di un modello come lo scrive Orca: lettere, cifre e pochi segni, al massimo 80. Altro non entra nel quadro. */
+const ID_MODELLO = /^[A-Za-z0-9][A-Za-z0-9._:/@[\]+-]{0,79}$/
+
+/**
+ * Il campo `agent` di una riga di `orchestration worker-list`: `<tipo>/<modello>`, o solo `<tipo>` quando Orca il modello
+ * non lo sa. Si divide alla prima barra, perché l'id di un modello può averne altre. Assente (un Orca più vecchio, una
+ * riga senza un agente acceso), vuoto o scritto in un altro modo: null, cioè non si sa. Non si indovina niente.
+ */
+export function leggiAgente(agent: unknown): ModelloWorker | null {
+  if (typeof agent !== 'string') return null
+  const s = agent.trim()
+  const i = s.indexOf('/')
+  const agente = (i < 0 ? s : s.slice(0, i)).trim().toLowerCase()
+  if (!/^[a-z0-9][a-z0-9._-]{0,23}$/.test(agente)) return null
+  const modello = i < 0 ? '' : s.slice(i + 1).trim()
+  return { agente, modello: ID_MODELLO.test(modello) ? modello : '' }
+}
+
+/**
+ * I worker di `orchestration worker-list` che dicono su cosa girano: per consegna e per terminale, che sono abbinamenti
+ * esatti, e per scheda (`workspace`, cioè il `worktreeId` di `worktree ps`), con un modello per terminale. Di un
+ * terminale vale la prima riga che Orca elenca, la più recente. Un terminale già rilasciato non è più l'agente di
+ * nessuna scheda. Le righe senza `agent` non dicono niente.
+ */
+export type ModelliWorker = {
+  perConsegna: Map<string, ModelloWorker>
+  perTerminale: Map<string, ModelloWorker>
+  perScheda: Map<string, Map<string, ModelloWorker>>
+}
+export function modelliWorker(lista: Grezzo[] | undefined, sforzi: Record<string, SforzoWorker> = {}): ModelliWorker {
+  const m: ModelliWorker = { perConsegna: new Map(), perTerminale: new Map(), perScheda: new Map() }
+  const righe = lista ?? []
+  const conSforzo = sforziDelleRighe(righe, sforzi)
+  for (let i = 0; i < righe.length; i++) {
+    const w = righe[i]
+    const a = conSforzo[i]
+    if (!a) continue
+    if (typeof w.dispatchId === 'string' && w.dispatchId && !m.perConsegna.has(w.dispatchId)) m.perConsegna.set(w.dispatchId, a)
+    const terminale = typeof w.terminal === 'string' ? w.terminal : ''
+    if (!terminale) continue
+    if (!m.perTerminale.has(terminale)) m.perTerminale.set(terminale, a)
+    const scheda = typeof w.workspace === 'string' ? w.workspace : ''
+    if (!scheda || w.terminalState === 'released') continue
+    const per = m.perScheda.get(scheda) ?? new Map<string, ModelloWorker>()
+    if (!per.has(terminale)) per.set(terminale, a)
+    m.perScheda.set(scheda, per)
+  }
+  return m
+}
+
+/**
+ * Agente, modello e sforzo di ogni riga di `worker-list` (null: la riga non dice su cosa gira). Lo sforzo è quello della
+ * consegna, se `worker-show` l'ha dato per lo stesso tipo di agente. Una consegna che non ne nomina uno e non ha scelto un
+ * modello, su un terminale dove una consegna prima ha lanciato il worker con uno sforzo, ha quello: lo stesso terminale è
+ * lo stesso agente acceso, e su un terminale riusato Orca non cambia né modello né sforzo. Solo con lo stesso tipo di agente
+ * e lo stesso modello. Le righe vanno dalla più nuova alla più vecchia, com'è `worker-list`: si leggono al contrario.
+ */
+function sforziDelleRighe(righe: Grezzo[], sforzi: Record<string, SforzoWorker>): (ModelloWorker | null)[] {
+  const fuori: (ModelloWorker | null)[] = righe.map(() => null)
+  const dalLancio = new Map<string, ModelloWorker>()
+  for (let i = righe.length - 1; i >= 0; i--) {
+    const w = righe[i]
+    const letto = leggiAgente(w?.agent)
+    if (!letto) continue
+    const s = typeof w.dispatchId === 'string' && Object.prototype.hasOwnProperty.call(sforzi, w.dispatchId) ? sforzi[w.dispatchId] : undefined
+    const suo = s && s.agente === letto.agente ? s : undefined
+    const terminale = typeof w.terminal === 'string' ? w.terminal : ''
+    let a: ModelloWorker = letto
+    if (suo?.sforzo) {
+      a = { ...letto, sforzo: suo.sforzo }
+      if (terminale) dalLancio.set(terminale, a)
+    } else if (suo?.conModello) {
+      // Un lancio vero, coi default: lo sforzo non si sa, e chi viene dopo su quel terminale non eredita quello di prima.
+      if (terminale) dalLancio.delete(terminale)
+    } else if (terminale) {
+      const prima = dalLancio.get(terminale)
+      if (prima?.sforzo && prima.agente === letto.agente && idModello(prima.modello) === idModello(letto.modello)) a = { ...letto, sforzo: prima.sforzo }
+    }
+    fuori[i] = a
+  }
+  return fuori
+}
+
+/**
+ * Su cosa gira un agente di `worktree ps` (modello e sforzo), quando `worker-list` lo dice e l'abbinamento è sicuro. Prima per terminale:
+ * lo stesso handle. Se no per scheda, perché un worker in una chat strutturata Orca lo elenca con due nomi diversi
+ * (`structworker_…` in `worker-list`, `orca_session_id:…` in `worktree ps`): solo se nella scheda c'è un solo agente con
+ * un compito e un solo terminale con un modello che `worktree ps` non elenca già. In tutti e due i casi il tipo di
+ * agente deve essere lo stesso. Altrimenti null: non si sa.
+ */
+function modelloDiAgente(g: Grezzo, w: Grezzo, modelli: ModelliWorker | undefined): ModelloWorker | null {
+  if (!modelli) return null
+  const tipo = String(g?.agentType ?? '').toLowerCase()
+  const esatto = typeof g?.address === 'string' ? modelli.perTerminale.get(g.address) : undefined
+  if (esatto) return esatto.agente === tipo ? esatto : null
+  const agenti: Grezzo[] = Array.isArray(w?.agents) ? w.agents : []
+  if (!g?.taskTitle || agenti.filter((x) => x?.taskTitle).length !== 1) return null
+  const elencati = new Set(agenti.map((x) => x?.address).filter((x) => typeof x === 'string'))
+  const altri = [...(modelli.perScheda.get(String(w?.worktreeId ?? '')) ?? new Map<string, ModelloWorker>())].filter(([t]) => !elencati.has(t))
+  return altri.length === 1 && altri[0][1].agente === tipo ? altri[0][1] : null
+}
+
+/** Modello e sforzo di un worker, solo quelli che si sanno: da mettere in un oggetto del quadro. */
+const suCosaGira = (m: { modello?: string; sforzo?: string } | null | undefined): { modello?: string; sforzo?: string } => ({
+  ...(m?.modello ? { modello: m.modello } : {}),
+  ...(m?.sforzo ? { sforzo: m.sforzo } : {})
+})
+
+/**
+ * Il file di stato vale; la CLI riempie solo quello che manca. Lo sforzo della CLI entra solo se il file non dice un
+ * modello diverso da quello della CLI (`idModello`): lo sforzo di un modello non si attacca a un altro.
+ */
+function conLaCli(a: { modello?: string; sforzo?: string }, g: { modello?: string; sforzo?: string }): { modello?: string; sforzo?: string } {
+  const stesso = !a.modello || idModello(a.modello) === idModello(g.modello)
+  return suCosaGira({ modello: a.modello || g.modello, sforzo: a.sforzo || (stesso ? g.sforzo : '') })
+}
+
 // ---------- CLI: schede, automazioni, bot, messaggi ----------
 
-export function normaSchede(worktrees: Grezzo[], casa = ''): Scheda[] {
+export function normaSchede(worktrees: Grezzo[], casa = '', modelli?: ModelliWorker): Scheda[] {
   return (worktrees ?? []).map((w) => {
     const pr = w.linkedPR
     return {
@@ -475,16 +624,20 @@ export function normaSchede(worktrees: Grezzo[], casa = ''): Scheda[] {
             controlli: String(pr.checksStatus ?? pr.checks ?? '')
           }
         : null,
-      agenti: (w.agents ?? []).map((g: Grezzo) => ({
-        tipo: String(g.agentType ?? ''),
-        stato: statoAgente(g.state),
-        titolo: corto(g.taskTitle || g.conversationName || '', 70),
-        scheda: corto(g.conversationName || '', 70),
-        cosaFa: corto(g.programStatus?.message ?? '', 90, casa),
-        da: ms(g.stateStartedAt),
-        worker: Boolean(g.taskTitle),
-        terminale: typeof g.address === 'string' ? g.address : null
-      }))
+      agenti: (w.agents ?? []).map((g: Grezzo) => {
+        const m = modelloDiAgente(g, w, modelli)
+        return {
+          tipo: String(g.agentType ?? ''),
+          stato: statoAgente(g.state),
+          titolo: corto(g.taskTitle || g.conversationName || '', 70),
+          scheda: corto(g.conversationName || '', 70),
+          cosaFa: corto(g.programStatus?.message ?? '', 90, casa),
+          da: ms(g.stateStartedAt),
+          worker: Boolean(g.taskTitle),
+          terminale: typeof g.address === 'string' ? g.address : null,
+          ...suCosaGira(m)
+        }
+      })
     }
   })
 }
@@ -511,6 +664,8 @@ export type CliGrezza = {
   posta: Grezzo[]
   /** `orchestration worker-list`: i worker di orchestrazione con lo stato della loro consegna. */
   operai?: Grezzo[]
+  /** Lo sforzo dei worker, per id della consegna, da `orchestration worker-show` (solo quelli già arrivati). */
+  sforzi?: Record<string, SforzoWorker>
   /** `bot list` non ha risposto: i bot sono quelli dell'ultima lista intera, arrivata a `da`. */
   parziale?: { secondi: number; da: number }
   /** I server abbinati che Orca nomina: quali si leggono, quali hanno risposto, e di quali è arrivato tutto (`intero`). */
@@ -568,7 +723,8 @@ export function normaCli(grezza: CliGrezza, casa = ''): ParteCli {
     const via = serverDi(b)?.via
     if (via && nomeDi(b) !== String(b.name)) rinominati.set(`${via}\n${String(b.name)}`, nomeDi(b))
   }
-  const schede = normaSchede(grezza.schede, casa).map((s) => {
+  const modelli = modelliWorker(grezza.operai, grezza.sforzi)
+  const schede = normaSchede(grezza.schede, casa, modelli).map((s) => {
     if (!s.server) return s
     const bot = s.bot === null ? undefined : rinominati.get(`${s.server}\n${s.bot}`)
     const nome = s.progetto === 'Bots' ? rinominati.get(`${s.server}\n${s.nome}`) : undefined
@@ -597,12 +753,15 @@ export function normaCli(grezza: CliGrezza, casa = ''): ParteCli {
       const chatTitolo = creaBot ? corto(i.chat?.title, 120, casa) : ''
       const consegne = (i.links ?? []).map((l: Grezzo) => {
         if (l.ref) consegnaDi.set(String(l.ref), { bot: nome, titolo: String(l.title ?? '') })
+        // Il worker della consegna, per id della consegna: un abbinamento esatto.
+        const m = l.ref ? modelli.perConsegna.get(String(l.ref)) : undefined
         return {
           titolo: corto(l.title, 90, casa),
           stato: String(l.state ?? ''),
           inizio: ms(l.startedAt),
           fine: ms(l.settledAt),
-          esito: corto(l.report?.subject, 110, casa)
+          esito: corto(l.report?.subject, 110, casa),
+          ...(m ? { agente: nomeAgente(m.agente), ...suCosaGira(m) } : {})
         }
       })
       return {
@@ -749,7 +908,7 @@ export function figliDi(bot: Bot, progetti: Progetto[], operai: Operaio[] = []):
       if (consegna?.stato === 'errore') stato = 'errore'
       else if (consegna?.stato === 'finito' && suo !== 'lavoro' && suo !== 'aspetta') stato = 'finito'
       else if (consegna?.stato === 'aspetta' && suo !== 'lavoro') stato = 'aspetta'
-      figli.push({ chiave: `t:${g.terminale ?? `${s.percorso}#${i}`}`, nome: corto(g.titolo || s.nome, 60), tipo: g.worker || consegna ? 'worker' : 'agente', stato, agente: nomeAgente(g.tipo), da: g.da, apri: { percorso: s.percorso, terminale: g.terminale, ...(s.server ? { server: s.server } : {}) } })
+      figli.push({ chiave: `t:${g.terminale ?? `${s.percorso}#${i}`}`, nome: corto(g.titolo || s.nome, 60), tipo: g.worker || consegna ? 'worker' : 'agente', stato, agente: nomeAgente(g.tipo), ...suCosaGira(g), da: g.da, apri: { percorso: s.percorso, terminale: g.terminale, ...(s.server ? { server: s.server } : {}) } })
     })
   }
   // Le sessioni del bot, come le vede il Motore: ogni sub-agente al lavoro è un figlio.
@@ -908,6 +1067,8 @@ export function ufficioDaSchede(schede: Scheda[]): Progetto[] {
         agente: nomeAgente(g.tipo),
         scheda: g.scheda,
         ...SENZA_MOTORE,
+        // Modello e sforzo di un worker li dice anche la CLI (`orchestration worker-list` e `worker-show`).
+        ...suCosaGira(g),
         ruolo: g.worker ? 'worker' : '',
         inOrca: true,
         terminale: g.terminale,
@@ -1048,7 +1209,7 @@ export function ufficioFermo(motore: ParteMotore, schede: Scheda[] | null): Prog
       const vivo = trova(a)
       if (!vivo) return a.terminale ? [] : [{ ...invecchia(a), statoVecchio: true }]
       visti.add(vivo)
-      return [{ ...invecchia(a), stato: vivo.stato, dettaglio: vivo.dettaglio || a.dettaglio, da: vivo.da ?? null, agente: vivo.agente || a.agente, scheda: vivo.scheda, ruolo: vivo.ruolo || a.ruolo }]
+      return [{ ...invecchia(a), stato: vivo.stato, dettaglio: vivo.dettaglio || a.dettaglio, da: vivo.da ?? null, agente: vivo.agente || a.agente, scheda: vivo.scheda, ruolo: vivo.ruolo || a.ruolo, ...conLaCli(a, vivo) }]
     })
   }))
   for (const p of vivi) {
@@ -1255,6 +1416,12 @@ export const MASSIMO_DECIDI = 5
 const senzaFine = (t: number | null): number => t ?? Infinity
 
 /** Chi lavora a un item, quando si capisce: una consegna in corso, oppure il progetto nominato nel titolo. */
+/** Su cosa gira il worker della prima consegna in corso di un item, quando c'è. Vuoti: c'è, ma non si sa. */
+function lavoraSu(item: Bot['item'][number]): Pick<VoceCoda, 'lavora'> {
+  const c = item.consegne.find((x) => x.stato === 'working')
+  return c ? { lavora: { agente: c.agente ?? '', modello: c.modello ?? '', ...(c.sforzo ? { sforzo: c.sforzo } : {}) } } : {}
+}
+
 function chiLavora(item: Bot['item'][number], progetti: Progetto[], progetto: string): string {
   const inCorso = item.consegne.filter((c) => c.stato === 'working')
   if (inCorso.length) return `worker «${inCorso[0].titolo}»${inCorso.length > 1 ? ` and ${inCorso.length - 1} more` : ''}`
@@ -1299,6 +1466,7 @@ export function componiCoda(bot: Bot[], progetti: Progetto[], o: Opzioni = opzio
         ...(i.chatTitolo ? { chatTitolo: i.chatTitolo } : {}),
         da: i.ultimaAttivita,
         chi: chiLavora(i, progetti, t.progetto),
+        ...lavoraSu(i),
         priorita: (oggi ? 0 : t.priorita) as TitoloLetto['priorita'],
         conPallino: t.conPallino,
         // La corsia: il progetto letto dal titolo, oppure il bot quando la coda è di tutti.
@@ -1509,7 +1677,8 @@ export function componi(x: Ingressi): Quadro {
       ...p,
       agenti: p.agenti.map((a) => {
         const g = a.terminale ? perTerminale.get(a.terminale) : undefined
-        return g ? { ...a, agente: nomeAgente(g.tipo) || a.agente, scheda: g.scheda } : a
+        // Il file di stato vale; la CLI riempie solo quello che manca.
+        return g ? { ...a, agente: nomeAgente(g.tipo) || a.agente, scheda: g.scheda, ...conLaCli(a, g) } : a
       })
     }))
   }

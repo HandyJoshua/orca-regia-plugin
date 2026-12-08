@@ -5,6 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Regia</title>
     <link rel="stylesheet" href="./regia.css" />
+    <link rel="stylesheet" href="./colors.css" />
+    <link rel="stylesheet" href="./models.css" />
+    <link rel="stylesheet" href="./prefs.css" />
   </head>
   <body>
     <div class="app">
@@ -12,7 +15,9 @@
         <div class="barra">
           <i></i><i></i><i></i>
           <h1>regia — your bots, live</h1>
+          <button class="aggiorna" id="prefs" type="button" title="Panel preferences" aria-haspopup="dialog" aria-expanded="false" aria-controls="pref-riquadro">[ prefs ]</button>
           <button class="aggiorna" id="aggiorna" type="button" title="Re-read every source now">[ refresh ]</button>
+          <div class="pref-riquadro" id="pref-riquadro" role="dialog" aria-label="Panel preferences" hidden></div>
         </div>
         <nav class="viste" role="tablist" aria-label="Views" id="schede"></nav>
         <div class="tabellone" id="tabellone" role="group" aria-label="Agents at a glance"></div>

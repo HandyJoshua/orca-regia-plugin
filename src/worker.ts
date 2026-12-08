@@ -9,12 +9,16 @@
 //
 // I server Orca abbinati si leggono solo se nel menu «Paired servers» del pannello se ne sceglie uno, o tutti. Quello
 // che riguarda un bot di un server (la domanda riletta, la scelta mandata, la scheda aperta) va a quel server, o niente.
+//
+// La pagina per il telefono (src/web.ts) c'è solo se l'interruttore «Phone page» di «[ prefs ]» è acceso: allora il worker
+// serve il pannello su 127.0.0.1 e «open here» lo apre in una scheda del browser del workspace in primo piano.
 import type { OrcaWorkerApi } from 'orca/worker'
 import { CASE_BOT, comandiARotazione, dipendenzeVere, eseguibileBuono, espandi, FILE_DI_CASA, ID_BOT, leggiCliAGiri, leggiFoto, leggiFotoDeiServer, leggiItem, leggiMotore, leggiRegistro, leggiSandbox, leggiSchedeDi, mandaScelta, memoriaCli, memoriaDeposito, SANDBOX, FORSE, type Dipendenze, type Presa } from './fonti'
 import { attesaNuove, botScelteDa, chatDiGruppo, chiaveScelta, DI_CHI_CHIEDE, componi, corto, destinoScelte, fotoDi, messaggioScelta, NOME_SERVER, normaCli, normaDomanda, normaMotore, normaSandbox, orchestratoreTra, proveFinite, quesitiDi, richiestaScelta, schedaPer, schedeApribili, cartellaDi, scelteVive, serverDi, serverLetto, serverSceltoDa, testoAvviso, voceBarra, type FotoBot, type ParteCli } from './norma'
 import { EDIZIONE } from './edizione'
 import { impostazioniDa, NOME, type Impostazioni } from './opzioni'
-import type { Bersaglio, BotScelte, EsitoScelta, Prova, Quadro, SceltaInviata, ServerDiBot, ServerScelto } from './protocol'
+import type { Bersaglio, BotScelte, EsitoScelta, Prova, Quadro, SceltaInviata, ServerDiBot, ServerScelto, Telefono } from './protocol'
+import { apriScheda, PORTA_TELEFONO, selettoreDa, selettoreDelWorkspace, type Gestore, type Web } from './web'
 
 /** L'id della voce nella barra di stato e quello del comando, come nel manifest. */
 const VOCE = EDIZIONE.voce ?? 'status'
@@ -56,10 +60,17 @@ const CHIAVE_BOT = 'scelte.bot'
 const CHIAVE_SERVER = 'server.scelto'
 /** Tutti i server abbinati, come li sceglie il menu. */
 const TUTTI_I_SERVER: ServerScelto = { via: '*', nome: '' }
+/**
+ * Il menu «Phone page», nello storage del plugin: spenta (il default), `lettura` o `tocchi`. Non è un'impostazione
+ * del manifest, per lo stesso motivo del menu «Send choices to».
+ */
+const CHIAVE_TELEFONO = 'telefono.modo'
 /** Come finisce, col registro condiviso, il motivo di un invio che forse è arrivato. */
 const FORSE_E_BASTA = 'Check the chat: the choice may have reached it. The Regia will not send it again for this question: if it is not there, answer there.'
 
 let ferma: (() => void) | null = null
+/** Chiude il server della pagina per il telefono, se è acceso: deactivate lo aspetta. */
+let chiudiTelefono: (() => Promise<void>) | null = null
 
 export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): void {
   let quadro: Quadro | null = null
@@ -128,6 +139,149 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
     return (EDIZIONE.impostazioni ?? impostazioniDa)(grezze)
   }
   const messaggio = (e: unknown): string => String((e as Error)?.message ?? e).slice(0, 160)
+
+  // ---------- La pagina per il telefono (src/web.ts) ----------
+  // I gestori che la pagina può chiamare, per nome: quelli del pannello, senza quelli che cambiano i menu di Regia,
+  // più `regia.preferenze`, che è solo della pagina.
+  const gestori = new Map<string, Gestore>()
+  const ancheWeb = <F extends Gestore>(nome: string, fn: F): F => {
+    gestori.set(nome, fn)
+    return fn
+  }
+  // Il menu «Phone page»: undefined finché non si è letto lo storage, null se è spenta.
+  let modoTelefono: Telefono['modo'] | null | undefined
+  let web: Web | null = null
+  let erroreWeb: string | null = null
+  // Accendere e spegnere il server, uno alla volta.
+  let filaWeb: Promise<unknown> = Promise.resolve()
+  const inFila = <T>(fn: () => Promise<T>): Promise<T> => {
+    const p = filaWeb.then(fn, fn)
+    filaWeb = p.catch(() => {})
+    return p
+  }
+  async function caricaTelefono(): Promise<Telefono['modo'] | null> {
+    if (modoTelefono !== undefined) return modoTelefono
+    try {
+      const v = await orca.storage.get(CHIAVE_TELEFONO)
+      modoTelefono = v === 'lettura' || v === 'tocchi' ? v : null
+    } catch {
+      modoTelefono = null
+    }
+    return modoTelefono
+  }
+  /** Il server come lo vuole il menu: acceso (con una chiave nuova) se la pagina è accesa, altrimenti chiuso, e nessuna porta aperta. */
+  const allineaWeb = (): Promise<Web | null> =>
+    inFila(async () => {
+      const crea = dip.web
+      if (!viva || !crea || !(await caricaTelefono())) {
+        erroreWeb = null
+        if (web) {
+          const w = web
+          web = null
+          await w.chiudi()
+          orca.log('phone page: off')
+        }
+        return null
+      }
+      if (web) return web
+      try {
+        web = await crea({ porta: PORTA_TELEFONO, gestori, scrive: () => modoTelefono === 'tocchi', log: (riga) => orca.log(riga) })
+        erroreWeb = null
+        orca.log(`phone page: listening on ${web.origine}/ (the key in the address is new at every start)`)
+      } catch (e) {
+        erroreWeb = `Cannot listen on port ${PORTA_TELEFONO}: ${messaggio(e)}`
+        orca.log('phone page: ' + erroreWeb)
+      }
+      return web
+    })
+  /** Il menu «Phone page» nel quadro: niente se è spenta. */
+  const segnaTelefono = (q: Quadro): void => {
+    if (modoTelefono) q.telefono = { modo: modoTelefono, ...(web ? { origine: web.origine } : {}), ...(erroreWeb ? { errore: erroreWeb } : {}) }
+    else delete q.telefono
+  }
+  /** Il quadro è cambiato: lo si dice al pannello di Orca e alle pagine aperte nel browser. */
+  const cambiato = (dati: { quando: number }): void => {
+    orca.panels.post('regia.cambiato', dati)
+    web?.avvisa('regia.cambiato', dati)
+  }
+
+  /**
+   * Il menu «Phone page» del pannello: `modo` vuoto (spenta), `lettura` («view only») o `tocchi` («taps act too»). Si
+   * salva nello storage del plugin e vale da subito: accesa, il server parte; spenta, si chiude. Solo dal pannello di Orca.
+   */
+  async function sceglieTelefono(chiesta: unknown): Promise<{ telefono: Telefono | null } | { errore: string }> {
+    const modo = chiesta && typeof chiesta === 'object' ? (chiesta as any).modo : undefined
+    if (modo !== '' && modo !== 'lettura' && modo !== 'tocchi') return { errore: 'The panel sent an invalid choice for the phone page: nothing changed.' }
+    const nuovo: Telefono['modo'] | null = modo || null
+    try {
+      await orca.storage.set(CHIAVE_TELEFONO, nuovo)
+    } catch (e) {
+      return { errore: 'Cannot save the choice for the phone page: ' + messaggio(e) }
+    }
+    modoTelefono = nuovo
+    orca.log(nuovo ? `phone page: on, ${nuovo === 'tocchi' ? 'taps act too' : 'view only'}` : 'phone page: turned off')
+    await allineaWeb()
+    const q = quadro ?? (await aggiorna())
+    segnaTelefono(q)
+    cambiato({ quando: q.quando })
+    return { telefono: q.telefono ?? null }
+  }
+
+  /**
+   * «open here» sotto il menu «Phone page»: apre la pagina in una scheda del browser del workspace in primo piano in
+   * Orca (o di quello chiesto, `{ workspace: '<selettore della CLI>' }`), o ci riporta quella che c'è già, con la
+   * chiave nuova. Solo dal pannello di Orca: la pagina non lo può chiamare.
+   */
+  async function apriTelefono(chiesta: unknown): Promise<{ aperto: boolean; workspace?: string; come?: 'riusata' | 'nuova'; motivo?: string }> {
+    if (!(await caricaTelefono())) return { aperto: false, motivo: 'The phone page is off: turn it on first.' }
+    const w = await allineaWeb()
+    if (!w) return { aperto: false, motivo: erroreWeb ?? 'The page is not served.' }
+    const voluto = chiesta && typeof chiesta === 'object' && 'workspace' in chiesta ? (chiesta as any).workspace : undefined
+    let workspace = voluto === undefined ? null : selettoreDa(voluto)
+    if (voluto !== undefined && !workspace) return { aperto: false, motivo: 'That is not a workspace selector: nothing was opened.' }
+    let nome = workspace ?? ''
+    if (!workspace) {
+      let contesto: any
+      try {
+        contesto = await orca.host.call('workspace.readContext')
+      } catch (e) {
+        return { aperto: false, motivo: 'Cannot tell which workspace is in front in Orca: ' + messaggio(e) }
+      }
+      if (!contesto) return { aperto: false, motivo: 'No workspace is open in Orca: open the one the phone should show, then press again.' }
+      // Orca dà `identity:<chiave>` per un workspace con identità (i worktree locali) e `folder:<id>` per una cartella:
+      // sono già selettori della CLI. Solo un id grezzo vuole `id:` davanti.
+      const id = selettoreDa(contesto.workspaceId)
+      const selettore = selettoreDelWorkspace(id)
+      if (!id || !selettore) return { aperto: false, motivo: 'Orca does not say which workspace is in front: open a workspace of a repository, then press again.' }
+      workspace = selettore
+      nome = typeof contesto?.displayName === 'string' && contesto.displayName ? corto(contesto.displayName, 80) : id
+      // Un workspace di un server abbinato: la sua scheda non è su questo computer, e lì 127.0.0.1 è un altro.
+      let elenco = schedeApi
+      if (!elenco.some((s) => s.id === contesto.workspaceId)) {
+        try {
+          elenco = ((await orca.host.call('workspace.list')).workspaces as any[]).map(daApi)
+        } catch {
+          // Resta l'elenco dell'ultimo giro.
+        }
+      }
+      if (elenco.find((s) => s.id === contesto.workspaceId)?.host?.startsWith('runtime:')) return { aperto: false, workspace: nome, motivo: `The workspace in front, ${nome}, is on a paired server: open a workspace of this computer, then press again.` }
+    }
+    try {
+      const imp = await leggiImpostazioni()
+      const { come } = await apriScheda(dip.lancia, eseguibileBuono(dip, imp.orca, memoria), workspace, w)
+      orca.log(`phone page: ${come === 'nuova' ? 'new tab' : 'same tab, new key'} in ${nome}`)
+      return { aperto: true, workspace: nome, come }
+    } catch (e) {
+      // Il messaggio di un comando fallito può ripetere i suoi argomenti: la chiave si toglie prima di tagliarlo.
+      // La CLI non trova il workspace: di solito è di un server abbinato che `workspace.list` non elenca.
+      const motivo =
+        (e as { code?: unknown })?.code === 'selector_not_found'
+          ? `Orca cannot find ${nome} on this computer: if it is a workspace of a paired server, open one of this computer, then press again.`
+          : w.nascondi(String((e as Error)?.message ?? e)).slice(0, 160)
+      orca.log('phone page: cannot open the tab: ' + motivo)
+      return { aperto: false, workspace: nome, motivo }
+    }
+  }
 
   /**
    * I file che cambiano fanno partire un giro, senza aspettare il tempo: il file di stato facoltativo
@@ -278,6 +432,8 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
     const nuovo = componi({ ...inPiu, adesso, cli, motore, motoreSpento: !percorsoStato, api: { workspaces, automazioni }, botInArrivo: imp.botAttesi, foto: [...foto, ...fotoServer], casa: dip.casa, opzioni: imp, fermo: !imp.animazioni, sandbox })
     if (!EDIZIONE.scelteAllaCoda) nuovo.invioScelte = destinoScelte(nuovo.bot, await caricaBotScelte())
     if (server) nuovo.serverScelto = server
+    await caricaTelefono()
+    segnaTelefono(nuovo)
     nuovo.scelte = await scelteDel(nuovo, conCli && !cli.errore && !cli.parte?.parziale && codaLetta(nuovo, imp), adesso)
     quadro = nuovo
     if (!viva) return nuovo
@@ -294,7 +450,7 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
       }
     }
     await avvisa(nuovo, imp.avvisi)
-    orca.panels.post('regia.cambiato', { quando: nuovo.quando })
+    cambiato({ quando: nuovo.quando })
     return nuovo
   }
 
@@ -359,7 +515,8 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
     botScelte = nuovo
     q.invioScelte = destinoScelte(q.bot, nuovo)
     orca.log(suo ? 'choices now go to the bot that asked' : nuovo ? `choices now go to ${nuovo.nome}` : 'choices are no longer sent')
-    orca.panels.post('regia.cambiato', { quando: q.quando })
+    // Anche la pagina per il telefono: mostra a chi vanno le scelte, e con «taps act too» le manda.
+    cambiato({ quando: q.quando })
     return { invioScelte: q.invioScelte }
   }
 
@@ -798,39 +955,91 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
     return nonTrovato
   }
 
-  orca.panels.handle('regia.quadro', async () => {
+  // `ancheWeb`: lo chiama anche la pagina per il telefono, quando è accesa (`regia.apri` e `regia.scelta` solo con «taps act too»).
+  // `visto()` vale anche per la pagina: una pagina aperta chiede il quadro a ogni giro, come il pannello, e tiene il worker sveglio.
+  orca.panels.handle('regia.quadro', ancheWeb('regia.quadro', async () => {
     visto()
     return quadro ?? (await aggiorna())
-  })
-  orca.panels.handle('regia.aggiorna', () => {
+  }))
+  orca.panels.handle('regia.aggiorna', ancheWeb('regia.aggiorna', () => {
     visto()
     return tutto()
-  })
-  orca.panels.handle('regia.apri', (bersaglio) => apri(bersaglio))
+  }))
+  orca.panels.handle('regia.apri', ancheWeb('regia.apri', (bersaglio) => apri(bersaglio)))
   // Un'opzione premuta nella coda: la scelta va al bot dell'impostazione, se c'è. Solo da un clic nel pannello, mai da un giro.
-  orca.panels.handle('regia.scelta', (chiesta) => scegli(chiesta))
+  orca.panels.handle('regia.scelta', ancheWeb('regia.scelta', (chiesta) => scegli(chiesta)))
   // Il menu «Send choices to» della Queue: quale bot riceve le scelte. Non manda niente.
   if (!EDIZIONE.scelteAllaCoda) orca.panels.handle('regia.botScelte', (chiesta) => sceglieBot(chiesta))
   // Il menu «Paired servers»: quali server abbinati leggere. Non manda niente.
   if (!EDIZIONE.tuttiIServer) orca.panels.handle('regia.server', (chiesta) => sceglieServer(chiesta))
   // L'immagine caricata di un bot. Il pannello dà solo l'id di un bot del quadro: si cerca tra le
   // foto già lette (dalle case dei bot, e per quelli dei server dall'app di Orca), e da qui non parte nessuna lettura di file.
-  orca.panels.handle('regia.foto', async (chiesta) => {
+  orca.panels.handle('regia.foto', ancheWeb('regia.foto', async (chiesta) => {
     const id = typeof chiesta?.bot === 'string' ? chiesta.bot : ''
     const bot = id ? quadro?.bot.find((b) => b.id === id) : undefined
     const sua = bot ? fotoDi([...foto, ...fotoServer], bot)?.sua : null
     return sua ? { impronta: sua.impronta, url: sua.url } : null
-  })
+  }))
 
   // Il registro di una prova della sandbox. Il pannello dà solo l'id di una prova del quadro: il nome del
   // file è quello letto dal suo file di stato, e si cerca soltanto nella cartella dei registri.
-  orca.panels.handle('regia.registro', async (chiesta) => {
+  orca.panels.handle('regia.registro', ancheWeb('regia.registro', async (chiesta) => {
     const id = typeof chiesta?.prova === 'string' ? chiesta.prova : ''
     const prova = id ? sandbox?.prove.find((p) => p.id === id) : undefined
     if (!prova) return { stato: 'sconosciuta' as const, nome: '', testo: '' }
     const testo = prova.registro ? await leggiRegistro(dip, prova.registro) : null
     return testo === null ? { stato: 'manca' as const, nome: prova.registro, testo: '' } : { stato: 'pronto' as const, nome: prova.registro, testo }
+  }))
+  // Le preferenze del riquadro «[ prefs ]» che la pagina per il telefono tiene uguali a quelle del pannello: il template
+  // di colore (colors.js) e piattaforma e modello (models.js). Il pannello le ha nello storage del plugin; la pagina,
+  // che lo storage di Orca non ce l'ha, le legge e le scrive qui e non nel suo browser, così pannello e pagina mostrano
+  // le stesse. Solo queste chiavi, e solo valori che il pannello sa leggere. Valgono anche in «view only»: non
+  // cambiano niente in Orca né nei bot. Il pannello non chiama questo gestore: c'è solo per la pagina.
+  // In più il tema di Orca che il pannello vede (colors.js, condividiTema), che la pagina legge e basta: lo scrive solo
+  // il pannello, nello storage. Dei colori passano solo le variabili che colors.css usa e valori fatti di colori, numeri e
+  // nomi di font, con le sole funzioni di colore e calc: niente url() né altro che faccia caricare qualcosa alla pagina.
+  const TOKEN_TEMA = ['background', 'foreground', 'card', 'popover', 'primary', 'secondary', 'muted', 'muted-foreground', 'font-mono']
+  const FUNZIONI_TEMA = new Set(['rgb', 'rgba', 'hsl', 'hsla', 'hwb', 'lab', 'lch', 'oklab', 'oklch', 'color', 'color-mix', 'calc'])
+  const valoreTema = (v: unknown): v is string =>
+    typeof v === 'string' && v.length > 0 && v.length <= 300 && /^[\w\s#%.,()'"\/+*-]+$/.test(v) && [...v.matchAll(/([\w-]+)\s*\(/g)].every((m) => FUNZIONI_TEMA.has(m[1].toLowerCase()))
+  const SOLO_LETTURA = new Set(['colori.tema'])
+  const PREFERENZE_PAGINA: Record<string, (v: unknown) => string | { vedi: boolean; lunga: boolean } | { schema: 'light' | 'dark'; token: Record<string, string> } | undefined> = {
+    colori: (v) => (typeof v === 'string' && ['classic', 'orca', 'terminal', 'contrast'].includes(v) ? v : undefined),
+    'modelli.preferenze': (v) => {
+      const p = v as { vedi?: unknown; lunga?: unknown } | null
+      return p && typeof p === 'object' && typeof p.vedi === 'boolean' && typeof p.lunga === 'boolean' ? { vedi: p.vedi, lunga: p.lunga } : undefined
+    },
+    'colori.tema': (v) => {
+      const t = v as { schema?: unknown; token?: unknown } | null
+      if (!t || typeof t !== 'object' || (t.schema !== 'light' && t.schema !== 'dark') || !t.token || typeof t.token !== 'object') return undefined
+      const token: Record<string, string> = {}
+      for (const nome of TOKEN_TEMA) {
+        const valore = (t.token as Record<string, unknown>)[nome]
+        if (valoreTema(valore)) token[nome] = valore
+      }
+      return { schema: t.schema, token }
+    }
+  }
+  const preferenzaPagina = (chiave: unknown): string => (typeof chiave === 'string' && Object.prototype.hasOwnProperty.call(PREFERENZE_PAGINA, chiave) ? chiave : '')
+  ancheWeb('regia.preferenze', async (chiesta) => {
+    const chiave = preferenzaPagina(chiesta?.chiave)
+    if (!chiave) throw Object.assign(new Error('not a preference of the page'), { code: 'bad_request' })
+    const norma = PREFERENZE_PAGINA[chiave]
+    if (!('valore' in chiesta)) return { valore: norma(await orca.storage.get(chiave)) ?? null }
+    if (SOLO_LETTURA.has(chiave)) throw Object.assign(new Error('only the panel writes this'), { code: 'bad_request' })
+    const valore = norma(chiesta.valore)
+    if (valore === undefined) throw Object.assign(new Error('invalid value'), { code: 'bad_request' })
+    await orca.storage.set(chiave, valore)
+    return { valore }
   })
+  // Una preferenza cambiata nel pannello (o dalla pagina stessa): la pagina la rilegge, come fa il pannello.
+  orca.storage.onDidChange?.((cambio) => {
+    const chiave = preferenzaPagina(cambio?.key)
+    if (chiave) web?.avvisa('regia.preferenze', { chiave })
+  })
+  // Il menu «Phone page» e «open here»: solo dal pannello di Orca, mai dalla pagina.
+  orca.panels.handle('regia.telefono', (chiesta) => sceglieTelefono(chiesta))
+  orca.panels.handle('regia.telefonoApri', (chiesta) => apriTelefono(chiesta))
 
   // Il comando della palette e il clic sulla voce di stato: fanno comparire la barra destra, dove
   // sta il pannello. Un plugin non può aprire direttamente il proprio pannello.
@@ -857,13 +1066,22 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
   }
   // Il primo giro parte poco dopo l'avvio, non dentro activate.
   programma(PRIMO_GIRO_MS)
+  // La pagina per il telefono, se il menu è acceso: spenta, nessun server e nessuna porta.
+  void allineaWeb()
+  chiudiTelefono = async () => {
+    await allineaWeb()
+  }
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
   avvia(orca)
 }
 
-export function deactivate(): void {
+export async function deactivate(): Promise<void> {
+  // Dopo `ferma` il worker non vive più, e la pagina per il telefono si chiude: Orca aspetta deactivate.
+  const chiudi = chiudiTelefono
   ferma?.()
   ferma = null
+  chiudiTelefono = null
+  await chiudi?.()
 }

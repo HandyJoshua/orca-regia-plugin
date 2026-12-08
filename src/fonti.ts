@@ -21,8 +21,9 @@ import { lstat, open, readdir, readFile, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { posix, win32 } from 'node:path'
 import { botDeiServer, INIZIO_CHIAVI, soloBotDeiServer, vociDelRegistro, vociDellaTabella, type BotDiServer, type Voce } from './deposito'
-import { avatarDi, botUnici, NOME_SERVER, oggettoScelta, serverDi, serverLetto, serverNoti, type CliGrezza, type FotoBot, type FotoSua, type ServerNoto, type StatoLetto } from './norma'
+import { avatarDi, botUnici, leggiAgente, leggiSforzo, NOME_SERVER, oggettoScelta, serverDi, serverLetto, serverNoti, type CliGrezza, type FotoBot, type FotoSua, type ServerNoto, type SforzoWorker, type StatoLetto } from './norma'
 import type { SceltaInviata } from './protocol'
+import { creaWeb, type OpzioniWeb, type Web } from './web'
 
 /** Gli unici comandi che il plugin lancia. `{bot}` è l'id di un bot preso da `bot list`: il nome può cambiare e portare un'emoji, l'id no. */
 export const COMANDI = {
@@ -35,6 +36,10 @@ export const COMANDI = {
   posta: ['orchestration', 'inbox', '--limit', '40', '--full'],
   // I worker di orchestrazione con lo stato della loro consegna: dice quali agenti sono stati avviati, e com'è finita.
   operai: ['orchestration', 'worker-list'],
+  // Lo sforzo (effort) con cui Orca ha avviato il worker di una consegna (`{consegna}`, un id dato da `worker-list`):
+  // `launch.effective` della risposta. In sottofondo, una volta per consegna, solo per le consegne di questo computer che
+  // `worker-list` elenca con l'agente (vedi `chiediSforzi`).
+  sforzo: ['orchestration', 'worker-show', '--dispatch', '{consegna}', '--full'],
   // Un item della coda letto un attimo prima di mandare una scelta: la domanda è ancora quella? `{item}` è il suo numero.
   item1: ['bot', 'item', 'show', '{item}'],
   // I soli comandi che scrivono: una scelta della coda, al bot scelto nel menu «Send choices to»
@@ -48,6 +53,8 @@ export type NomeComando = keyof typeof COMANDI
 
 /** L'id di un bot è un UUID: solo così entra in un comando. */
 export const ID_BOT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+/** L'id di una consegna come lo dà `worker-list` (`ctx_…`): lettere, cifre, `_` e `-`, mai un `-` in testa. Solo così entra in un comando. */
+export const ID_CONSEGNA = /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/
 /** Dove Orca mette la sua CLI su macOS: solo lì si prova, dopo il percorso delle impostazioni e prima di `orca` nel PATH. */
 export const ORCA_APP = '/Applications/Orca.app/Contents/Resources/bin/orca'
 /** La macchina su cui gira il worker, per quanto serve a trovare la CLI. Le prove ne passano una finta. */
@@ -179,6 +186,8 @@ export type Dipendenze = {
   osserva: (cartella: string, cambia: (nome: string | null) => void, guasto: () => void) => { chiudi: () => void }
   /** Il registro condiviso delle scelte, per quella cartella di casa. Assente: non ce n'è uno. */
   registro?: (casa: string) => RegistroScelte
+  /** Accende il server della pagina per il telefono (src/web.ts). Assente: nessun server. */
+  web?: (opzioni: OpzioniWeb) => Promise<Web>
 }
 
 /**
@@ -223,6 +232,7 @@ export function dipendenzeVere(): Dipendenze {
   return {
     casa: homedir(),
     registro: EDIZIONE.registro,
+    web: creaWeb,
     vivo: (pid) => {
       try {
         // Il segnale 0 non arriva al processo: dice solo se esiste.
@@ -297,13 +307,20 @@ function aServer(comando: string, server?: string): string[] {
 
 export function argomentiDi(comando: NomeComando, bot?: string, server?: string): string[] {
   const modello: readonly string[] = COMANDI[comando]
-  // `item1`, `scelta` e `sceltaChat` hanno i loro controlli: passano solo da `argomentiCon`.
+  // `item1`, `scelta` e `sceltaChat` hanno i loro controlli: passano solo da `argomentiCon`; `sforzo` da `argomentiSforzo`.
   if (modello.includes('{item}') || modello.includes('{oggetto}')) throw new Error(`${comando} needs argomentiCon`)
+  if (modello.includes('{consegna}')) throw new Error(`${comando} needs argomentiSforzo`)
   if (modello.includes('{bot}')) {
     if (!bot || !ID_BOT.test(bot)) throw new Error(`invalid bot id for ${comando}`)
     return [...modello.map((a) => (a === '{bot}' ? bot : a)), ...aServer(comando, server), '--json']
   }
   return [...modello, ...aServer(comando, server), '--json']
+}
+
+/** Gli argomenti di `sforzo` (`worker-show`) per la consegna `consegna`: un id che non è un id di consegna lo ferma. */
+export function argomentiSforzo(consegna: string): string[] {
+  if (!ID_CONSEGNA.test(consegna)) throw new Error('invalid dispatch id for sforzo')
+  return [...COMANDI.sforzo.map((a) => (a === '{consegna}' ? consegna : a)), '--json']
 }
 
 /** Il numero di un item, per i comandi: un intero positivo e basta. */
@@ -410,7 +427,12 @@ export const espandi = (percorso: string, casa: string): string =>
 
 /** Un comando, con il primo eseguibile che risponde. Restituisce `result`. */
 async function comando(dip: Dipendenze, eseguibili: string[], nome: NomeComando, bot?: string, scadenzaMs?: number, server?: string): Promise<any> {
-  const argomenti = argomentiDi(nome, bot, server)
+  // Dentro una funzione async: degli argomenti che non vanno diventano un errore della promessa, come prima.
+  return chiama(dip, eseguibili, argomentiDi(nome, bot, server), scadenzaMs)
+}
+
+/** Degli argomenti già pronti e controllati, con il primo eseguibile che risponde. Restituisce `result`. */
+async function chiama(dip: Dipendenze, eseguibili: string[], argomenti: string[], scadenzaMs?: number): Promise<any> {
   let ultimo: unknown = new Error('no orca executable found')
   for (const eseguibile of eseguibili) {
     try {
@@ -461,8 +483,73 @@ export type MemoriaCli = {
   deiServer: any[]
   /** I server (per come li si chiede) lasciati fuori da `bot list` all'ultimo giro: quando tornano si richiedono subito. */
   assenti: string[]
+  /**
+   * Lo sforzo dei worker, per id della consegna (`worker-show`). Lo sforzo di una consegna non cambia: si chiede una volta
+   * sola. `null`: la CLI ha risposto, e la risposta non dice niente di buono; non si richiede. Si dimenticano le consegne che
+   * `worker-list` non elenca più.
+   */
+  sforzi: Map<string, SforzoWorker | null>
+  /** Le consegne di cui chiedere lo sforzo, in fila, e quelle che si stanno chiedendo adesso. */
+  sforziInFila: string[]
+  sforziInVolo: Set<string>
+  /** Le consegne la cui `worker-show` non ha risposto (scadenza, CLI che non c'è, risposta guasta), e quando: si riprovano dopo `RIPROVA_SFORZO_MS`. */
+  sforziFalliti: Map<string, number>
 }
-export const memoriaCli = (): MemoriaCli => ({ buono: null, grezza: null, turno: 0, ultima: null, lista: null, sonda: null, lenti: {}, posti: {}, muti: {}, noti: [], deiServer: [], assenti: [] })
+export const memoriaCli = (): MemoriaCli => ({ buono: null, grezza: null, turno: 0, ultima: null, lista: null, sonda: null, lenti: {}, posti: {}, muti: {}, noti: [], deiServer: [], assenti: [], sforzi: new Map(), sforziInFila: [], sforziInVolo: new Set(), sforziFalliti: new Map() })
+
+/** Quante `worker-show` insieme, al massimo: ognuna costa più di mezzo secondo, e non deve pesare sui giri. */
+export const SFORZI_INSIEME = 2
+/** Quanto si aspetta una `worker-show`. */
+export const SCADENZA_SFORZO_MS = 8_000
+/** Dopo una `worker-show` che non ha risposto, per quanto non la si richiede. */
+export const RIPROVA_SFORZO_MS = 60_000
+
+/**
+ * Lo sforzo dei worker di orchestrazione, in sottofondo: il giro non lo aspetta mai, e quello che arriva entra nel quadro
+ * al giro dopo. Si chiede solo per le righe di `worker-list` di questo computer che dicono su cosa gira il worker (`agent`):
+ * sono quelle che il pannello mostra, anche quelle chiuse: una consegna che riusa un worker già acceso prende lo sforzo
+ * da quella che l'ha lanciato (`modelliWorker`). Una consegna per volta in fila, al massimo `SFORZI_INSIEME` insieme,
+ * ognuna con la sua scadenza. Una consegna già chiesta non si richiede: né quando ha risposto (lo sforzo, o che non c'è),
+ * né quando la CLI ha detto di no (una consegna che non conosce). Si riprova solo una chiamata che non ha risposto, dopo
+ * un minuto. Quello che si sa delle consegne che `worker-list` non elenca più si dimentica. I worker dei server abbinati
+ * restano senza sforzo.
+ */
+export function chiediSforzi(dip: Dipendenze, eseguibile: string, mem: MemoriaCli, operai: any[]): void {
+  const adesso = dip.adesso()
+  const elencate = new Set((operai ?? []).map((w) => (typeof w?.dispatchId === 'string' ? w.dispatchId : '')))
+  for (const id of [...mem.sforzi.keys()]) if (!elencate.has(id)) mem.sforzi.delete(id)
+  for (const id of [...mem.sforziFalliti.keys()]) if (!elencate.has(id)) mem.sforziFalliti.delete(id)
+  for (const w of operai ?? []) {
+    const id = typeof w?.dispatchId === 'string' ? w.dispatchId : ''
+    if (!ID_CONSEGNA.test(id) || !leggiAgente(w?.agent)) continue
+    if (mem.sforzi.has(id) || mem.sforziInVolo.has(id) || mem.sforziInFila.includes(id)) continue
+    const fallita = mem.sforziFalliti.get(id)
+    if (fallita !== undefined && adesso - fallita < RIPROVA_SFORZO_MS) continue
+    mem.sforziInFila.push(id)
+  }
+  const parti = (): void => {
+    while (mem.sforziInVolo.size < SFORZI_INSIEME && mem.sforziInFila.length) {
+      const id = mem.sforziInFila.shift() as string
+      mem.sforziInVolo.add(id)
+      const ricorda = (x: SforzoWorker | null): void => {
+        mem.sforzi.set(id, x)
+        mem.sforziFalliti.delete(id)
+      }
+      chiama(dip, [eseguibile], argomentiSforzo(id), SCADENZA_SFORZO_MS)
+        .then((r) => ricorda(leggiSforzo(r)))
+        // Rifiutato: la CLI ha risposto, e di quella consegna non sa niente; richiederla darebbe lo stesso no.
+        .catch((x) => ((x as { rifiutato?: boolean })?.rifiutato ? ricorda(null) : mem.sforziFalliti.set(id, dip.adesso())))
+        .finally(() => {
+          mem.sforziInVolo.delete(id)
+          parti()
+        })
+    }
+  }
+  parti()
+}
+
+/** Le risposte arrivate finora, per id della consegna: anche quelle senza sforzo, che dicono se la consegna ha lanciato il worker. */
+const sforziNoti = (mem: MemoriaCli): Record<string, SforzoWorker> => Object.fromEntries([...mem.sforzi].filter((x): x is [string, SforzoWorker] => x[1] !== null))
 
 /** Un errore della CLI che parla della strada verso un server, non del comando. */
 const IRRAGGIUNGIBILE = /unreachable|unavailable|not reachable|time[d ]?[ -]?out|offline|disconnected|connect|socket|ECONN|EHOST|ENET/i
@@ -703,6 +790,9 @@ export async function leggiCliAGiri(dip: Dipendenze, percorsoOrca: string, mem: 
   const per = (remoti: boolean) => passi.filter((p) => Boolean(p.posto) === remoti).map((p) => p.fai)
   await Promise.all([aGruppi(per(false), 1), aGruppi(per(true), INSIEME_COI_SERVER)])
   if (!scelta) noti = serverNoti(bots, qui, mem.noti)
+  // Lo sforzo dei worker di questo computer: in sottofondo, arriva al giro dopo.
+  chiediSforzi(dip, buono, mem, tieni(QUI).operai)
+  const sforzi = sforziNoti(mem)
   // Un server che ha risposto a tutto quello che gli è stato chiesto in questo giro non è più muto.
   for (const via of risposto) if (!muti.has(via)) delete mem.muti[via]
 
@@ -726,6 +816,7 @@ export async function leggiCliAGiri(dip: Dipendenze, percorsoOrca: string, mem: 
     automazioni: insieme('automazioni'),
     posta: luoghi.filter((l) => tieni(l).posta.length).length > 1 ? [...posta].sort((x, y) => quando(y) - quando(x)).slice(0, 40) : posta,
     operai: insieme('operai'),
+    ...(Object.keys(sforzi).length ? { sforzi } : {}),
     letti: conItem,
     ...(server.length ? { server } : {}),
     ...(parziale ? { parziale } : {})

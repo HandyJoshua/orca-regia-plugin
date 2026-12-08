@@ -1,0 +1,16 @@
+/* Piattaforma e modello di un agente (models.js). Il riquadro del tasto «[ prefs ]» sta in prefs.css.
+   Solo i token di regia.css: segue il tema chiaro e quello scuro come il resto del pannello. */
+
+/* «Claude · Opus 5.5», o «Claude» se il modello non si sa: una piccola etichetta col bordo sotto lo stato, larga quanto
+   il testo, che si tronca invece di andare a capo. Bordo e testo sono token del template. */
+.su-cosa { display: block; width: fit-content; min-width: 0; max-width: 100%; justify-self: start; margin-top: 3px; padding: 0 6px; border: 1px solid var(--menta2); font-size: 11px; color: var(--testo2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* La forma lunga (id esatto ed effort) si sceglie per leggerla: va a capo invece di troncarsi. */
+.su-cosa.a-capo { white-space: normal; overflow-wrap: anywhere; }
+/* Nelle schede dell'Office la foto occupa le prime righe della colonna di sinistra: la riga resta a destra. */
+.carta .chi > .su-cosa, .carta .chi > .su-cosa ~ * { grid-column: 2; }
+/* Tra le etichette dei figli di un bot (`.etichetta` di regia.css: qui restano il bordo e il testo di questa), e
+   accanto allo stato di una voce della coda: in linea con quello che c'è intorno. */
+.su-cosa.etichetta { display: inline-block; margin-top: 0; font-size: 11.5px; border-color: var(--menta2); color: var(--testo2); }
+.voce .sotto .su-cosa, .dec-piede .su-cosa { display: inline-block; margin: 0; }
+/* In fondo a una carta di «Decide now», su uno schermo stretto, va a capo il resto della riga: l'etichetta resta intera. */
+.dec-piede:has(.su-cosa) { flex-wrap: wrap; }

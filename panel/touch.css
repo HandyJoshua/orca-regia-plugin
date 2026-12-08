@@ -1,0 +1,34 @@
+/* The phone page only (src/web.ts adds this file to the page it serves; Orca's panel never loads it): the panel
+   under a finger. On the phone the taps reach the tab as mouse clicks, so these styles apply always on the page.
+   Targets of at least 44 px, a lower header, a log that wraps. The tooltips that open with a tap are in regia.js. */
+
+/* Targets: at least 44 px high; the small ones also 44 px wide. */
+.aggiorna, .viste button, .tab-n, .legenda button, .filtri-coda button, .scegli select, .modo-ufficio button,
+.tasto, .chiudi, .vai-coda, .in-sbx, .scelta, .dec-tasto, .corsia-testa, .voce-testa, .conto-coda,
+.chi-r, .fin, .prova-r { min-height: 44px; }
+.aggiorna, .viste button, .tab-n, .legenda button, .filtri-coda button, .modo-ufficio button, .tasto, .chiudi, .vai-coda, .in-sbx {
+  display: inline-flex; align-items: center; }
+.chiudi, .tab-n, .viste button, .modo-ufficio button { min-width: 44px; justify-content: center; }
+.scelta { align-items: center; }
+/* Links that open a chat or a worker: as high as a finger, also when the name wraps. */
+.collega { min-height: 44px; display: inline-flex; align-items: center; }
+/* The rows of [ prefs ]: a whole row is the target of its radio or checkbox. */
+.pref-riquadro .pref-r { min-height: 44px; align-items: center; }
+/* "answer in … chat ›" under a question with option buttons: on the desktop it shows on hover, a finger has no hover. */
+.dec.con-tasti .dec-piede .va { visibility: visible; }
+/* "how to read this" under the diagrams. */
+details.nota summary { min-height: 44px; display: flex; align-items: center; column-gap: 1ch; }
+
+/* Regia's menus ("Send choices to", "Paired servers") change only from Orca's panel: here they only show the choice. */
+select[data-bot-scelte], select[data-server-scelto] { pointer-events: none; }
+
+/* A lower header: it stays on top while scrolling, so on a phone every pixel of it counts. */
+.barra { padding-block: 0; }
+.viste { padding-block: 0; }
+.testa .fonti { padding-block: 2px 4px; }
+
+/* The log of a sandbox run wraps instead of scrolling sideways. */
+.reg { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* The banner of a page that stopped (web.js). */
+.scaduta { position: sticky; top: 0; z-index: 30; padding: 10px 12px; background: var(--ambra); color: var(--inchiostro); font: 600 13px/1.4 var(--mono); }

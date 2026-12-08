@@ -24,7 +24,7 @@ The header stays silent while everything arrives: a line appears only when a sou
 
 If you run third-party code in an audit sandbox that writes status files (see "The audit sandbox" below), the panel shows it: "2 in sandbox" and "3 blocked" in the scoreboard, a lock on whoever is running something, a fenced **Sandbox** room in the Office that they walk into while the run goes, a red flash at every blocked attempt, and on a click the run itself, live, then its log. Without such a sandbox none of this appears.
 
-The panel updates by itself every few seconds, follows Orca's light or dark theme, and stops its animations when your system asks to reduce motion.
+The panel updates by itself every few seconds, follows Orca's light or dark theme, and stops its animations when your system asks to reduce motion. Its colours come in four templates, picked in the **[ prefs ]** box of the top bar (see "Colors" below).
 
 | | |
 |---|---|
@@ -45,12 +45,37 @@ Needs Orca 1.4.259 or newer. English only, for now.
 
 If Orca on this computer is the window and a paired Orca server holds your bots and projects, the plugin can read the server too. **It is off until you turn it on.** When Orca knows a paired server, a **Paired servers** menu appears at the bottom of the Overview: off (the default), every one, or one of them. The pick is kept in the plugin's own storage; picking sends nothing to any bot. While it is off, the bots of a server are listed with nothing about them, and the plugin asks the server nothing itself, except when you click one of its bots (see below). A bot or an agent that lives on a server carries a small server mark next to its name, on its card and on its avatar.
 
-With a server picked, the plugin runs the same read commands against it (`--environment <name>`): a bot's items, work and chats from the server the bot lives on, and workspaces, messages, orchestration workers and automations from this computer and from every server picked, joined. Which servers exist it learns from Orca's CLI (`bot list`, and what `worktree ps` says it left out). A bot of a server with the same name as one of yours is told apart by the server mark.
+With a server picked, the plugin runs the same read commands against it (`--environment <name>`): a bot's items, work and chats from the server the bot lives on, and workspaces, messages, orchestration workers and automations from this computer and from every server picked, joined. The effort of orchestration workers (`orchestration worker-show`) is asked on this computer only: a server's workers show their platform and model without it. Which servers exist it learns from Orca's CLI (`bot list`, and what `worktree ps` says it left out). A bot of a server with the same name as one of yours is told apart by the server mark.
 
 - **What you click about a bot of a server goes to that server, or nowhere.** The question is read again there and your choice is sent there, and only to a bot on the same computer as the item: an item's number means something only where the item is. Otherwise nothing is sent and the card says why. A click that opens a chat or a tab opens the server's own, never one of this computer with the same path. Orca's workspace list often leaves paired servers out: the id to open comes from that server's `worktree ps`, and never leaves the worker. A git worktree of a server, which Orca does not open yet, opens its bot's home instead, and the panel says so. A click on a bot of a server opens its chat also while that server is off in the menu: the worker then asks that one server for its tabs (`worktree ps`), once, to find the bot's home.
 - **A server that does not answer** is named in the header. Its bots and what they had stay on screen as they were last read, marked “not updated”, and it is not asked again for a minute, or until Orca's bot list finds it again ("refresh" asks it anyway). A choice already sent to it is remembered meanwhile, and a question you were already told about does not notify you again when the server comes back. If the panel starts while the server is silent, there is nothing read yet to keep.
 - A command to a server crosses the network, so those run up to six at a time; commands to this computer still run one after another. With a slow connection and many bots on the server a round can take long enough for "Not updating" to show for a moment.
 - Not shown for a server's bots: their pictures, which are files on the server.
+
+## Colors
+
+The **colors** section of the **[ prefs ]** box, in the top bar, picks the panel's colour template. The change shows at once, without reloading the panel.
+
+- **Classic** (the default): the dark terminal look of the pictures above, on light paper when Orca is light.
+- **Orca**: the colours of Orca around the panel. It reads the theme variables Orca passes to its panels, so it follows Orca's light or dark theme and any change to it, live; the status colours are Orca's own.
+- **Terminal**: green phosphor on a dark screen, whatever Orca's theme.
+- **High contrast**: black on white, or white on black when Orca is dark; text at 7:1 or more, for a phone in the sun.
+
+Text keeps a contrast of at least 4.5:1 (WCAG AA) in Orca, Terminal and High contrast, and in Terminal and High contrast the red, amber, green and blue of the states stay apart with the common colour blindnesses too. The pick is kept in the plugin's own storage, like the other preferences in that box; it is not a setting, so it adds nothing to what you approved.
+
+## On your phone
+
+Orca's phone app shows the browser tabs of a workspace, not the panels of plugins. So Regia can serve its panel as a page for a browser tab of Orca. **It is off until you turn it on.** The **phone page (beta)** section of the **[ prefs ]** box, in the top bar: off (the default), view only, or taps act too, with **open here** right under it once it is on. The pick is kept in the plugin's own storage.
+
+**Beta:** works with Orca's local connection only; not tested with Orca account sync yet.
+
+- **Off**: no server, no open port, nothing else.
+- **On**: the worker serves the panel's own files on `127.0.0.1:4397`, for this computer only. **open here** opens the page in a browser tab of the workspace in front in Orca (or points the tab it opened before at the new address); on the phone, open that workspace and its browser tab. With no workspace open, or with a workspace of a paired server in front, nothing opens and the panel says so.
+- **View only**: the page shows what the panel shows; a tap on an option of a question or on "open" does nothing. **Taps act too**: those do on the page what a click does in the panel, on this computer (see "Choices"). Regia's menus and the phone page's own section change only from the panel; the page has no phone section. The colour template and platform and model are the same on the page and in the panel: the page reads and writes them in the plugin's storage through the worker, in view only too, and a change made on one shows on the other. The page wears Orca's theme too: the panel shares the colours Orca passes it and whether Orca is light or dark (when it opens, and when the theme changes), and the page puts them on, so the Orca template looks the same on both and every template is light or dark as in the panel. Until the panel has shared them, the phone's own light or dark setting decides; fonts the phone does not have fall back to its own monospace.
+- **While the page is in view, it counts as an open panel**: it asks for the board at every change, so the CLI is read every 4 seconds, as with the panel open (see **Slow refresh**). A page whose tab is hidden asks for nothing, and the worker goes back to reading once a minute.
+- The address carries a random key, new at every start of the server: a page from an earlier start, or any address without the key, gets nothing. Only the Host `127.0.0.1:4397` is answered (no DNS rebinding), and requests from a page of another origin are refused. No cookie, no CORS, and a page that loads nothing from elsewhere. The key never goes into the plugin's logs.
+- After Orca or the plugin restarts, press **open here** again: the tab gets the new key.
+- If port 4397 is taken, the section says so and nothing is served.
 
 ## What it is allowed to do
 
@@ -64,12 +89,12 @@ It asks Orca for six capabilities:
 | `agent:read` | hearing when an agent's status changes. The CLI is read on the plugin's own timer, so an event does not start a read of its own |
 | `workspace:write` | the click: show a workspace, focus a terminal, show the right sidebar. Nothing else is written |
 | `notifications:show` | the desktop notification; a setting turns it off |
-| `storage:own` | remembering which waits you were already told about, which lanes you collapsed, which bot receives your choices, which paired servers you read, and which choices were already sent |
+| `storage:own` | remembering which waits you were already told about, which lanes you collapsed, which bot receives your choices, which paired servers you read, whether the phone page is on, and which choices were already sent |
 | `settings:own` | reading the settings below |
 
 ### What it reads
 
-- **The Orca CLI**, one command at a time, from a fixed list of nine read commands: `bot list`, `bot item list`, `bot work list`, `bot chats`, `worktree ps`, `automations list`, `orchestration inbox`, `orchestration worker-list`, and `bot item show <number>` (only right before sending a choice). A bot enters a command only by its id; a paired server only by its name or id, and only once you picked it in the **Paired servers** menu. On Linux the CLI is `orca-ide`; plain `orca` there is the GNOME screen reader, and the plugin never runs it.
+- **The Orca CLI**, one command at a time, from a fixed list of ten read commands: `bot list`, `bot item list`, `bot work list`, `bot chats`, `worktree ps`, `automations list`, `orchestration inbox`, `orchestration worker-list`, `orchestration worker-show --dispatch <id> --full` (in the background, once for each dispatch of this computer that `worker-list` lists with its agent, for the effort its worker was started with), and `bot item show <number>` (only right before sending a choice). A bot enters a command only by its id; a dispatch only by the id `worker-list` gives it; a paired server only by its name or id, and only once you picked it in the **Paired servers** menu. On Linux the CLI is `orca-ide`; plain `orca` there is the GNOME screen reader, and the plugin never runs it.
 - **`~/.orca/bots/<bot>/bot.json`**, for the bot's id, name and avatar; and the bot's uploaded picture in that folder, if it has one (up to 1 MB, checked to be a real image, links refused).
 - **Orca's own mascot pictures**, from the Orca app on your machine, for bots that use one. The plugin does not ship them.
 - **Orca's own list of the bots on your paired servers, only when `bot list` shows a bot that lives on one.** The CLI lists those bots without their picture, and the bot's folder is on the server. The Orca app on this computer keeps the list for its sidebar in its local storage (`Local Storage/leveldb` in Orca's data folder, entries named `orca.bots.pairedHostList…`). The plugin reads those files as bytes (only `NNNNNN.log` and `NNNNNN.ldb`, up to 8 MB each), keeps the entries with that name, and takes each bot's id, name and avatar from them. Nothing else in that storage is decoded or kept. With no bot on a paired server, the folder is never opened.
@@ -84,7 +109,7 @@ One command writes, and only when you picked a bot, or "the bot that asked", in 
 
 ### What it never does
 
-- No network of its own: it makes no request to any server, and Orca's panel frame has no network anyway. Orca's CLI talks to your paired Orca servers when it lists bots; the plugin asks it to read them, or to send them a choice, only for the servers you pick.
+- No network of its own: it makes no request to any server, and Orca's panel frame has no network anyway. The one exception is yours to turn on: the phone page listens on `127.0.0.1` only (see "On your phone"), and opens its tab with Orca's CLI (`tab list`, `tab create`, `goto`, `tab switch`, `tab close`, only on its own tab). Orca's CLI talks to your paired Orca servers when it lists bots; the plugin asks it to read them, or to send them a choice, only for the servers you pick.
 - No telemetry, analytics or tracking of any kind.
 - No dependencies: no package is installed, nothing is downloaded, there is no build step.
 - No writing outside its own storage in Orca. It creates and changes no file.
@@ -148,7 +173,7 @@ A run that ends stays in the Office for a quarter of an hour, so its log can sti
 
 ### The optional state file
 
-Orca's CLI and plugin API tell the plugin which agents exist and what state they are in. They do not tell which model an agent runs, how full its context window is, or which files it touches. If you have a tool that writes that to a JSON file, give its path here and the Office gains model, effort, context and cache for each agent, and a fifth view, **Overlaps**, shows when two agents touch the same files.
+Orca's CLI and plugin API tell the plugin which agents exist and what state they are in. For orchestration workers, `orchestration worker-list` also gives the agent and its model, and `orchestration worker-show` the effort it was started with (a dispatch that reuses a worker already running in the same terminal launches nothing, so it shows the effort of the dispatch that started that worker, with the same agent and model); for every other agent they do not tell which model it runs, nor how full its context window is or which files it touches. If you have a tool that writes that to a JSON file, give its path here and the Office gains model, effort, context and cache for each agent, and a fifth view, **Overlaps**, shows when two agents touch the same files.
 
 If the file also carries the context window (`contesto` and `finestra` below) of at least one agent, the panel shows it wherever that agent is:
 
@@ -261,7 +286,7 @@ orca plugin validate . --json
 orca plugin test . --json
 ```
 
-`src/generic.test.ts` runs the plugin on invented data (`demo/demo.mjs`) with nothing configured, and checks what the worker reads, launches and calls. The bots, projects and people in that file are made up.
+`src/generic.test.ts` runs the plugin on invented data (`demo/demo.mjs`) with nothing configured, and checks what the worker reads, launches and calls. The bots, projects and people in that file are made up. `src/colors.test.ts` checks the colour templates: every token set, the contrast of their text, and their section of **[ prefs ]**.
 
 ## How it is made
 

@@ -2,8 +2,14 @@
 // Tutto l'HTML viene da viste.js. Il pannello non chiama mai la rete né la CLI: parla solo col worker.
 import * as V from './viste.js'
 import { T } from './testi.js'
+import { avviaColori, condividiTema, sezioneColori } from './colors.js'
+import { sezioneModelli, PREF_MODELLI } from './models.js'
+import { montaPrefs } from './prefs.js'
 
 const api = globalThis.orca
+// La pagina per il telefono (src/web.ts): web.js, che lì fa le veci di Orca, mette la classe «pagina-telefono» su <html>.
+// Nel pannello di Orca non c'è mai, e niente di quello che dipende da PAGINA cambia.
+const PAGINA = document.documentElement.classList.contains('pagina-telefono')
 const $ = (id) => document.getElementById(id)
 const VISTE = { panoramica: V.panoramica, coda: V.coda, flussi: V.flussi, ufficio: V.ufficio, contesto: V.contesto, incroci: V.incroci }
 
@@ -17,6 +23,10 @@ function animazioni(q) {
 }
 
 let quadro = null
+// Il riquadro «[ prefs ]» (montato in fondo) e la pagina per il telefono come l'ha disegnata: carica() li usa, e
+// un «regia.cambiato» può arrivare prima che il riquadro sia montato.
+let prefs = null
+let telefonoVisto = 'null'
 let vista = 'panoramica'
 // `aperte`: le voci della coda con la domanda aperta (per uid), così un ridisegno non le richiude.
 // Della coda: `filtro` («oggi», «decidere», «corso»), `progetto` (una corsia sola; undefined: tutte) e
@@ -28,6 +38,8 @@ let vista = 'panoramica'
 // o la voce esce dalla coda.
 const scelte = { lista: false, scelto: '', tipo: '', tutti: false, stato: '', fornitore: '', aperte: [], filtro: '', progetto: undefined, chiuse: [], prova: '', esiti: {} }
 const CHIAVE_CHIUSE = 'coda.corsieChiuse'
+// Piattaforma e modello sulle schede: mostrarli o no, in breve o per intero (models.js; nello storage del pannello).
+let prefModelli = { ...PREF_MODELLI }
 // L'elenco aperto sotto il tabellone: `fisso` l'ha aperto un clic (o un tocco), `sopra` il passaggio del mouse.
 const tab = { fisso: '', sopra: '' }
 const chiudiTab = () => { tab.fisso = ''; tab.sopra = '' }
@@ -190,7 +202,8 @@ function disegna() {
     'schede'
   )
   metti($('scr'), V.piede(quadro), 'piede')
-  metti($('tabellone'), V.tabellone(senzaGuaste(quadro), { vista, stato: scelte.stato, fornitore: scelte.fornitore, aperto: tab.sopra || tab.fisso, prova: scelte.prova }), 'tabellone')
+  const q = { ...senzaGuaste(quadro), prefModelli }
+  metti($('tabellone'), V.tabellone(q, { vista, stato: scelte.stato, fornitore: scelte.fornitore, aperto: tab.sopra || tab.fisso, prova: scelte.prova }), 'tabellone')
   for (const el of $('tabellone').querySelectorAll('[data-conta]')) {
     const prima = contiPrima.get(el.dataset.conta)
     contiPrima.set(el.dataset.conta, el.textContent)
@@ -201,7 +214,7 @@ function disegna() {
     void el.offsetWidth
     el.classList.add(Number(el.textContent) > Number(prima) ? 'sale' : 'scende')
   }
-  metti($('vista'), VISTE[vista](senzaGuaste(quadro), ora, { ...scelte, nati: [...mosse.nati.keys()], spenti: [...mosse.spenti.keys()], usciti: mosse.usciti, entrati: [...mosse.entrati.keys()], partiti: mosse.partiti, passati: [...mosse.passati.keys()] }), 'vista')
+  metti($('vista'), VISTE[vista](q, ora, { ...scelte, nati: [...mosse.nati.keys()], spenti: [...mosse.spenti.keys()], usciti: mosse.usciti, entrati: [...mosse.entrati.keys()], partiti: mosse.partiti, passati: [...mosse.passati.keys()] }), 'vista')
   // La scheda della prova scelta sta sotto ogni vista: dal vivo finché gira, col registro quando è finita.
   const prova = scelte.prova ? (quadro.sandbox?.prove ?? []).find((p) => p.id === scelte.prova) : null
   if (prova) copiaProva = prova
@@ -325,6 +338,8 @@ async function carica(nome = 'regia.quadro') {
     muovi(prima, quadro)
     scelte.esiti = esitiVivi(scelte.esiti, quadro)
     disegna()
+    // La pagina per il telefono è cambiata da quando il riquadro «[ prefs ]» l'ha disegnata: lo si rifà (se è aperto).
+    if (!PAGINA && JSON.stringify(quadro?.telefono ?? null) !== telefonoVisto) prefs?.ridisegna()
     lampeggia(quadro)
   } catch (errore) {
     // Resta scritto nei log del plugin (`orca plugin logs`): un errore qui non deve passare in silenzio.
@@ -471,6 +486,18 @@ async function scegli(d) {
 }
 
 document.addEventListener('click', async (evento) => {
+  // Nella pagina per il telefono il fumetto non segue il dito: un tocco su quello che ha un fumetto e non fa altro lo
+  // apre, un altro tocco lo richiude, un tocco altrove lo chiude. Quello che fa qualcosa lo fa, come col mouse.
+  if (PAGINA) {
+    const info = conInfo(evento.target)
+    const azione = evento.target instanceof Element ? evento.target.closest(AZIONI) : null
+    if (info && !azione) {
+      if (sotto === info) nascondiFumetto()
+      else fumettoSu(info)
+      return
+    }
+    if (!azione && sotto) nascondiFumetto()
+  }
   // Il lucchetto, la stanza Sandbox, «N in sandbox» e «N blocked» aprono la scheda di quella prova; un altro
   // clic sullo stesso, o la ✕, la chiude. Viene prima di tutto: un lucchetto può stare dentro un altro tasto.
   const sbx = evento.target instanceof Element ? evento.target.closest('[data-prova]') : null
@@ -498,6 +525,9 @@ document.addEventListener('click', async (evento) => {
   if (!el) return
   const d = el.dataset
   nascondiFumetto()
+  // La pagina per il telefono in sola lettura («Phone page: view only»): un'opzione della coda e «open» non fanno
+  // niente, e lo si dice. Anche il worker le rifiuta.
+  if (PAGINA && quadro?.telefono?.modo !== 'tocchi' && ('scelta' in d || d.apri)) return void avviso(T.telefono.readOnly)
   if ('scelta' in d) {
     await scegli(d)
   } else if ('tab' in d) {
@@ -558,9 +588,27 @@ document.addEventListener('click', async (evento) => {
   }
 })
 
+/** Quello che nella pagina per il telefono fa qualcosa al tocco: lì un tocco fa quello, non apre il fumetto. */
+const AZIONI = '[data-prova], button, select, a, summary, input, [role="button"], [data-apri], [data-vai], [data-vista], [data-scegli], [data-tab]'
+
+// «open here» nella sezione «phone page» di «[ prefs ]»: il worker apre la pagina in una scheda del browser del workspace
+// in primo piano.
+async function apriTelefono(el) {
+  el.disabled = true
+  let r
+  try {
+    r = await api.plugin.request('regia.telefonoApri', null, { timeoutMs: 60_000 })
+  } catch (errore) {
+    r = { aperto: false, motivo: errore?.code || errore?.message }
+  }
+  el.disabled = false
+  avviso(r?.aperto ? T.telefono.opened(r.workspace) : T.telefono.notOpened(r?.motivo || T.pannello.errorWord))
+}
+
 // Col mouse basta passare sopra un numero del tabellone; l'elenco resta finché il mouse è sul tabellone.
+// Nella pagina per il telefono no: lì i tocchi arrivano come mouse, e l'elenco si apre con un tocco.
 document.addEventListener('pointerover', (evento) => {
-  if (evento.pointerType === 'touch') return
+  if (evento.pointerType === 'touch' || PAGINA) return
   const el = evento.target instanceof Element ? evento.target.closest('[data-tab]') : null
   if (!el || el.disabled || tab.sopra === el.dataset.tab) return
   tab.sopra = el.dataset.tab
@@ -665,8 +713,14 @@ function mostraFumetto(el) {
   fumetto.hidden = false
 }
 const conInfo = (bersaglio) => (bersaglio instanceof Element ? bersaglio.closest('[data-info]') : null)
+/** Il fumetto sotto un elemento, centrato (col fuoco da tastiera, e al tocco nella pagina per il telefono). */
+function fumettoSu(el) {
+  mostraFumetto(el)
+  const r = el.getBoundingClientRect()
+  mettiFumetto(r.left + r.width / 2 - fumetto.offsetWidth / 2 - 12, r.bottom - 8, r.top)
+}
 document.addEventListener('pointermove', (evento) => {
-  if (evento.pointerType === 'touch') return
+  if (evento.pointerType === 'touch' || PAGINA) return
   const el = conInfo(evento.target)
   if (!el) return void (sotto && !sotto.matches(':focus-visible') && nascondiFumetto())
   mostraFumetto(el)
@@ -676,9 +730,7 @@ document.addEventListener('pointerleave', nascondiFumetto)
 document.addEventListener('focusin', (evento) => {
   const el = conInfo(evento.target)
   if (!el || !el.matches(':focus-visible')) return
-  mostraFumetto(el)
-  const r = el.getBoundingClientRect()
-  mettiFumetto(r.left + r.width / 2 - fumetto.offsetWidth / 2 - 12, r.bottom - 8, r.top)
+  fumettoSu(el)
 })
 document.addEventListener('focusout', nascondiFumetto)
 addEventListener('scroll', nascondiFumetto, { passive: true })
@@ -737,6 +789,14 @@ orologio()
 if (!nascosta) avviaTimer()
 document.documentElement.classList.toggle('nascosta', nascosta)
 
+// Il template di colore: si legge prima del primo disegno, così la pagina parte coi colori giusti. Una scelta fatta
+// altrove (Settings di Orca, un'altra finestra del pannello) arriva da sola: il CSS cambia subito e, se il riquadro
+// «[ prefs ]» è aperto, la sezione «colors» si ridisegna col radio giusto.
+const colori = avviaColori(api, { cambiato: () => prefs?.ridisegna() })
+// I colori del tema di Orca, per la pagina per il telefono: li salva solo il pannello di Orca, che li ha (colors.js).
+if (!PAGINA) void condividiTema(api)
+await Promise.race([colori.pronto, new Promise((fatto) => setTimeout(fatto, 400))])
+
 // Le corsie richiuse l'ultima volta.
 try {
   const salvate = await api.storage?.get(CHIAVE_CHIUSE)
@@ -744,6 +804,71 @@ try {
 } catch {
   // Lo storage non risponde: le corsie partono tutte aperte.
 }
+
+// Il tasto «[ prefs ]» della barra: una sezione per argomento (prefs.js), ognuna con le sue preferenze salvate.
+const sezModelli = await sezioneModelli({ storage: api.storage, cambiate: (p, daFuori) => { prefModelli = p; disegna(); if (daFuori) prefs?.ridisegna() } })
+prefModelli = sezModelli.pref
+// La sezione «colors»: il template si vede subito (scegli lo mette su <html> prima di salvarlo), quindi il riquadro si
+// ridisegna col radio nuovo; se il salvataggio non riesce torna quello di prima, il riquadro si rimette a posto e lo
+// si dice.
+const coloriPref = {
+  id: 'colori',
+  disegna: () => sezioneColori(colori.attuale(), T.colori),
+  cambia: (el) => {
+    if (el.dataset.pref !== 'colori') return false
+    void colori.scegli(el.value).then((r) => {
+      if (r.ok) return
+      avviso(T.colori.failed(r.errore || T.pannello.errorWord))
+      prefs?.ridisegna()
+    })
+    return true
+  }
+}
+// La sezione «phone page (beta)» (solo nel pannello di Orca; nella pagina non c'è): la scelta la salva il worker, che
+// accende o spegne la porta. Finché risponde la sezione è spenta; poi si ridisegna con quello che dice il worker, e
+// «open here» compare subito sotto l'interruttore. Se il quadro porta un'altra scelta (cambiata altrove, o un errore
+// della porta), carica() ridisegna il riquadro.
+const telefonoPref = {
+  id: 'telefono',
+  disegna: () => {
+    // Prima del ritorno della pagina: lì la sezione non c'è, ma senza questo carica() rifarebbe il riquadro a ogni giro.
+    telefonoVisto = JSON.stringify(quadro?.telefono ?? null)
+    if (PAGINA) return ''
+    return V.sezioneTelefono(quadro?.telefono)
+  },
+  cambia: (el) => {
+    if (el.dataset.pref !== 'telefono') return false
+    void scegliTelefono(el)
+    return false
+  }
+}
+async function scegliTelefono(el) {
+  const gruppo = el.closest('fieldset')
+  // Spenta, la sezione perde il focus: lo si rimette sul radio scelto quando ha risposto, se nel frattempo non è andato altrove.
+  const fuoco = gruppo?.contains(document.activeElement)
+  if (gruppo) gruppo.disabled = true
+  let r
+  try {
+    r = await api.plugin.request('regia.telefono', { modo: el.value })
+  } catch (errore) {
+    r = { errore: errore?.code || errore?.message || T.pannello.errorWord }
+  }
+  if (r && 'telefono' in r) {
+    if (quadro) {
+      const { telefono: _, ...senza } = quadro
+      quadro = r.telefono ? { ...senza, telefono: r.telefono } : senza
+    }
+  } else avviso(T.telefono.failed(r?.errore || T.pannello.errorWord))
+  if (gruppo) gruppo.disabled = false
+  prefs?.ridisegna()
+  if (fuoco && (!document.activeElement || document.activeElement === document.body)) $('pref-riquadro')?.querySelector(`[data-sezione="telefono"] input[data-pref="telefono"][value="${el.value}"]`)?.focus()
+}
+prefs = montaPrefs({ tasto: $('prefs'), riquadro: $('pref-riquadro'), sezioni: [sezModelli.sezione, coloriPref, telefonoPref] })
+// «open here» sta nel riquadro, che ferma i clic prima del document: lo si ascolta sul riquadro stesso.
+$('pref-riquadro')?.addEventListener('click', (evento) => {
+  const el = evento.target instanceof Element ? evento.target.closest('[data-telefono-apri]') : null
+  if (el && !el.disabled) void apriTelefono(el)
+})
 
 // Il pannello si apre sempre sulla Panoramica: il diagramma dei flussi è la prima cosa che si vede.
 await carica()

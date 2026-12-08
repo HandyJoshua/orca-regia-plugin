@@ -218,8 +218,45 @@ export function demoCli(now = Date.now()) {
         { id: 'm7', type: 'worker_done', run_id: 'run_demo_j', from_handle: 'term_demo_notes', to_handle: 'run:run_demo_j', subject: 'Release notes drafted', body: 'Draft is in the pull request.', payload: '{"dispatchId":"ctx_demo_j3"}', created_at: new Date(now - 41 * MIN).toISOString() },
         { id: 'm8', type: 'question', run_id: 'run_demo_p', from_handle: 'term_demo_sync', to_handle: 'run:run_demo_p', subject: 'Question', body: 'May I run the migration on the test database?', payload: '{"dispatchId":"ctx_demo_p2"}', created_at: new Date(now - 3 * MIN).toISOString() }
       ]
+    },
+
+    // The orchestration workers, most recent first. `agent` is `<agent type>/<model>`, as Orca writes it once a worker has run.
+    'orchestration worker-list': {
+      workers: [
+        worker('ctx_demo_p2', 'term_demo_sync', 'codex/gpt-5-codex', 'ready', 'in_progress', ['question']),
+        worker('ctx_demo_11', 'term_demo_sync', 'codex/gpt-5-codex', 'ready', 'in_progress', ['question']),
+        worker('ctx_demo_n1', 'term_demo_rate', 'claude/claude-opus-5-5', 'ready', 'in_progress'),
+        worker('ctx_demo_9', 'term_demo_rate', 'claude/claude-opus-5-5', 'ready', 'in_progress'),
+        worker('ctx_demo_j3', 'term_demo_notes', 'claude/claude-sonnet-5-5', 'succeeded', 'succeeded'),
+        worker('ctx_demo_7', 'term_demo_notes', 'claude/claude-sonnet-5-5', 'succeeded', 'succeeded')
+      ]
+    },
+
+    // One worker in detail, as `worker-show --full` gives it: the plugin reads only the effort it was started with.
+    // `p2` and `n1` reuse the worker an earlier dispatch started on the same terminal: Orca launches nothing, and their
+    // launch names no model and no effort.
+    ...mostra('ctx_demo_p2', 'codex', 'gpt-5-codex', 'high', true),
+    ...mostra('ctx_demo_11', 'codex', 'gpt-5-codex', 'high'),
+    ...mostra('ctx_demo_n1', 'claude', 'claude-opus-5-5', 'xhigh', true),
+    ...mostra('ctx_demo_9', 'claude', 'claude-opus-5-5', 'xhigh'),
+    ...mostra('ctx_demo_j3', 'claude', 'claude-sonnet-5-5', 'medium'),
+    ...mostra('ctx_demo_7', 'claude', 'claude-sonnet-5-5', 'medium')
+  }
+}
+
+function mostra(dispatchId, agent, model, effort, riuso = false) {
+  const launch = riuso ? { requested: { agent, model: null, effort: null }, effective: { agent, model: null, effort: null } } : { requested: { agent, model, effort: null }, effective: { agent, model, effort } }
+  return {
+    [`orchestration worker-show --dispatch ${dispatchId} --full`]: {
+      dispatch: { id: dispatchId, taskId: 'task_' + dispatchId.slice(4) },
+      worker: { startOptions: { agent, launch } },
+      projection: { provider: { id: agent, model } }
     }
   }
+}
+
+function worker(dispatchId, terminal, agent, state, outcome, attention = []) {
+  return { dispatchId, taskId: 'task_' + dispatchId.slice(4), state, outcome, liveness: 'live', agent, terminal, terminalState: 'active', host: 'local', ...(attention.length ? { attention } : {}) }
 }
 
 function msg(id, type, from, to, subject, body, at) {

@@ -1,0 +1,124 @@
+/* I template di colore del pannello. Classic è il design system di regia.css e resta lì; qui gli altri
+   template ridefiniscono gli stessi token. colors.js mette quello scelto su <html> come `data-colori`, e il
+   cambio si vede subito, senza ricaricare.
+
+   `:root[data-colori=…]` pesa più di `html.light` di regia.css, quindi un template vince sulla carta chiara
+   di Classic. Orca mette `light` o `dark` su <html> e lo cambia al volo col suo tema: Orca e High contrast
+   lo seguono, Terminal resta scuro.
+
+   Contrasto, misurato sul testo della pagina com'è disegnato (sfondi, tinte e opacità compresi), in ogni
+   vista: almeno 4.5:1 (WCAG AA) in Orca, Terminal e High contrast; i colori pieni hanno almeno 4.5:1 sotto
+   --inchiostro (src/colors.test.ts lo controlla sui valori di questo file). I colori di stato (blu al lavoro,
+   ambra in attesa, verde finito, rosso in errore) di Terminal e High contrast restano distinti anche con
+   protanopia, deuteranopia e tritanopia. */
+
+/* Finché colors.js non ha letto la scelta la pagina resta nascosta, così un pannello con un altro template
+   non mostra prima Classic per un attimo. Se lo script non parte, la pagina si vede comunque dopo mezzo secondo:
+   `!important` perché con «riduci movimento» regia.css spegne ogni animazione, e senza questa la pagina resterebbe
+   vuota (cambia solo la visibilità, niente movimento). */
+html:not([data-colori]) body { visibility: hidden; animation: colori-mostra 0s linear 0.5s forwards !important; }
+@keyframes colori-mostra { to { visibility: visible; } }
+
+/* Orca: i colori dell'app intorno al pannello. La cornice dei pannelli di Orca passa il suo tema come variabili
+   --orca-* (`orca-design-tokens`, aggiornate al volo col tema); ognuna ha un ripiego, il valore del tema di
+   partenza di Orca (src/renderer/src/assets/main.css), per una pagina mostrata senza Orca intorno. Orca non
+   passa colori di stato: nel tema scuro sono quelli che Orca usa per i suoi stati (status-success, callout-note,
+   agent-question, destructive); nel chiaro le stesse tinte più scure, perché quelle di Orca starebbero sotto
+   4.5:1 sulle loro tinte di fondo e rosso e ambra si confonderebbero con la deuteranopia. */
+:root[data-colori="orca"] {
+  --bg: var(--orca-background, #0a0a0a); --fondo: var(--orca-background, #0a0a0a);
+  --pan: var(--orca-card, #171717); --pan2: var(--orca-muted, #262626); --sup: var(--orca-card, #171717);
+  --carta: color-mix(in srgb, var(--orca-card, #171717) 90%, transparent);
+  --velo: color-mix(in srgb, var(--orca-card, #171717) 82%, transparent);
+  --fumetto: var(--orca-popover, #171717); --testata: var(--orca-card, #171717);
+  --sopra: var(--orca-secondary, #262626); --riga-piede: var(--orca-card, #171717);
+  --riga: color-mix(in srgb, var(--orca-foreground, #f0f0f0) 22%, var(--orca-background, #0a0a0a));
+  /* Non --orca-border: nel tema scuro è bianco al 7% di opacità, e --riga2 fa anche da fondo (barre, tasti premuti). */
+  --riga2: color-mix(in srgb, var(--orca-foreground, #f0f0f0) 13%, var(--orca-background, #0a0a0a));
+  --trama: color-mix(in srgb, var(--orca-foreground, #f0f0f0) 16%, var(--orca-background, #0a0a0a));
+  --testo: var(--orca-foreground, #f0f0f0);
+  --testo2: color-mix(in srgb, var(--orca-foreground, #f0f0f0) 70%, var(--orca-muted-foreground, #acacac));
+  --tenue: var(--orca-muted-foreground, #acacac);
+  --spento: color-mix(in srgb, var(--orca-muted-foreground, #acacac) 86%, var(--orca-background, #0a0a0a));
+  --menta: var(--orca-primary, #e5e5e5); --menta2: var(--orca-muted-foreground, #acacac);
+  --inchiostro: var(--orca-background, #0a0a0a); --lume: var(--orca-foreground, #f0f0f0);
+  --blu: #4493f8; --ambra: #fdba74; --verde: #86efac; --rosso: #ff6568;
+  --p0: #ff6568; --p1: #fb923c; --p2: #eab308;
+  --guasto-f: color-mix(in srgb, var(--rosso) 12%, transparent); --avviso-f: color-mix(in srgb, var(--ambra) 10%, transparent);
+  --alone1: transparent; --alone2: transparent;
+  --mono: var(--orca-font-mono, ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace);
+  --ombra: #000000b3; --scansione: transparent; --tinta: transparent; --inverti: none;
+  --sem1: #ff6568; --sem2: #eab308; --sem3: #86efac;
+  color-scheme: dark;
+}
+:root[data-colori="orca"].light {
+  --bg: var(--orca-background, #ffffff); --fondo: var(--orca-background, #ffffff);
+  --pan: var(--orca-card, #ffffff); --pan2: var(--orca-muted, #f5f5f5); --sup: var(--orca-card, #ffffff);
+  --carta: color-mix(in srgb, var(--orca-card, #ffffff) 90%, transparent);
+  --velo: color-mix(in srgb, var(--orca-card, #ffffff) 82%, transparent);
+  --fumetto: var(--orca-popover, #ffffff); --testata: var(--orca-card, #ffffff);
+  --sopra: var(--orca-secondary, #f5f5f5); --riga-piede: var(--orca-card, #ffffff);
+  --riga: color-mix(in srgb, var(--orca-foreground, #0a0a0a) 22%, var(--orca-background, #ffffff));
+  --riga2: color-mix(in srgb, var(--orca-foreground, #0a0a0a) 13%, var(--orca-background, #ffffff));
+  --trama: color-mix(in srgb, var(--orca-foreground, #0a0a0a) 14%, var(--orca-background, #ffffff));
+  --testo: var(--orca-foreground, #0a0a0a);
+  --testo2: color-mix(in srgb, var(--orca-foreground, #0a0a0a) 70%, var(--orca-muted-foreground, #696969));
+  /* Un po' più scuro del muted-foreground di Orca (anche --menta2): le legende e le schede «coming soon» stanno
+     a opacità 0.85. */
+  --tenue: color-mix(in srgb, var(--orca-muted-foreground, #696969) 80%, var(--orca-foreground, #0a0a0a));
+  --spento: var(--orca-muted-foreground, #696969);
+  --menta: var(--orca-primary, #171717); --menta2: var(--tenue);
+  --inchiostro: var(--orca-background, #ffffff); --lume: var(--orca-foreground, #0a0a0a);
+  --blu: #1d4ed8; --ambra: #9a5b00; --verde: #0f766e; --rosso: #8f0014;
+  --p0: #8f0014; --p1: #b13a0b; --p2: #9a5b00;
+  --ombra: #0000002e; --inverti: invert(1);
+  --sem1: #e40014; --sem2: #ca8a04; --sem3: #147638;
+  color-scheme: light;
+}
+
+/* Terminal: schermo scuro e testo verde fosforo, qualunque sia il tema di Orca. I colori di stato si staccano
+   dal verde del testo: menta per finito, blu al lavoro, arancio in attesa, rosso in errore. */
+:root[data-colori="terminal"] {
+  --bg: #030805; --fondo: #030805; --pan: #06100a; --pan2: #0a1a10; --sup: #040a06;
+  --carta: #040a06e6; --velo: #040a06d0; --fumetto: #050d08f7; --testata: #07120b; --sopra: #0c2014; --riga-piede: #07120b;
+  --riga: #2f8048; --riga2: #164a28; --trama: #1d5a30;
+  --testo: #b4f5a2; --testo2: #95e083; --tenue: #77c768; --spento: #5aa34e;
+  --menta: #dcffcf; --menta2: #63c25a; --inchiostro: #030805; --lume: #eaffe4;
+  --blu: #6ea8ff; --ambra: #ff9f1a; --verde: #2bff88; --rosso: #ff5c5c;
+  --p0: #ff5c5c; --p1: #ff9f1a; --p2: #f5f06a;
+  --guasto-f: #3a0a0a66; --avviso-f: #3a250566; --alone1: #0f3a1c55; --alone2: transparent;
+  --mono: "Cascadia Mono", "Cascadia Code", ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  --ombra: #000000cc; --scansione: #0000005c; --tinta: #2bff88; --inverti: none;
+  --sem1: #ff5c5c; --sem2: #ff9f1a; --sem3: #2bff88;
+  color-scheme: dark;
+}
+
+/* High contrast: nero su bianco (per il telefono al sole), o bianco su nero quando Orca è scuro. Il testo ha
+   almeno 7:1, i colori di stato almeno 4.5:1 anche sulle loro tinte. Niente superfici trasparenti, niente
+   aloni, bordi pieni. Senza tema sulla pagina (una pagina mostrata senza Orca intorno): chiaro. */
+:root[data-colori="contrast"] {
+  --bg: #ffffff; --fondo: #ffffff; --pan: #ffffff; --pan2: #f5f5f5; --sup: #ffffff;
+  --carta: #ffffff; --velo: #ffffff; --fumetto: #ffffff; --testata: #f5f5f5; --sopra: #f0f0f0; --riga-piede: #f5f5f5;
+  --riga: #000000; --riga2: #595959; --trama: #8a8a8a;
+  --testo: #000000; --testo2: #1a1a1a; --tenue: #333333; --spento: #404040;
+  --menta: #000000; --menta2: #3d3d3d; --inchiostro: #ffffff; --lume: #000000;
+  --blu: #0040c0; --ambra: #a35200; --verde: #00703c; --rosso: #9b0000;
+  --p0: #9b0000; --p1: #a35200; --p2: #7a5c00;
+  --guasto-f: #9b000014; --avviso-f: #a3520014; --alone1: transparent; --alone2: transparent;
+  --ombra: #00000059; --scansione: transparent; --tinta: transparent; --inverti: invert(1);
+  --sem1: #9b0000; --sem2: #a35200; --sem3: #00703c;
+  color-scheme: light;
+}
+:root[data-colori="contrast"].dark {
+  --bg: #000000; --fondo: #000000; --pan: #000000; --pan2: #1a1a1a; --sup: #000000;
+  --carta: #000000; --velo: #000000; --fumetto: #000000; --testata: #1a1a1a; --sopra: #1f1f1f; --riga-piede: #1a1a1a;
+  --riga: #ffffff; --riga2: #a6a6a6; --trama: #737373;
+  --testo: #ffffff; --testo2: #f0f0f0; --tenue: #d6d6d6; --spento: #bdbdbd;
+  --menta: #ffffff; --menta2: #c8c8c8; --inchiostro: #000000; --lume: #ffffff;
+  --blu: #7cc4ff; --ambra: #ffc233; --verde: #5cff8a; --rosso: #ff8a8a;
+  --p0: #ff8a8a; --p1: #ffa64d; --p2: #fff35c;
+  --guasto-f: #ff8a8a1f; --avviso-f: #ffc2331a;
+  --ombra: #000000; --inverti: none;
+  --sem1: #ff8a8a; --sem2: #ffc233; --sem3: #5cff8a;
+  color-scheme: dark;
+}
