@@ -11,7 +11,7 @@
 // che riguarda un bot di un server (la domanda riletta, la scelta mandata, la scheda aperta) va a quel server, o niente.
 import type { OrcaWorkerApi } from 'orca/worker'
 import { CASE_BOT, comandiARotazione, dipendenzeVere, eseguibileBuono, espandi, FILE_DI_CASA, ID_BOT, leggiCliAGiri, leggiFoto, leggiFotoDeiServer, leggiItem, leggiMotore, leggiRegistro, leggiSandbox, leggiSchedeDi, mandaScelta, memoriaCli, memoriaDeposito, SANDBOX, FORSE, type Dipendenze, type Presa } from './fonti'
-import { attesaNuove, botScelteDa, chatDiGruppo, chiaveScelta, DI_CHI_CHIEDE, componi, corto, destinoScelte, fotoDi, messaggioScelta, NOME_SERVER, normaCli, normaDomanda, normaMotore, normaSandbox, orchestratoreTra, proveFinite, quesitiDi, richiestaScelta, schedaPer, schedeApribili, cartellaDi, scelteVive, serverLetto, serverSceltoDa, testoAvviso, voceBarra, type FotoBot, type ParteCli } from './norma'
+import { attesaNuove, botScelteDa, chatDiGruppo, chiaveScelta, DI_CHI_CHIEDE, componi, corto, destinoScelte, fotoDi, messaggioScelta, NOME_SERVER, normaCli, normaDomanda, normaMotore, normaSandbox, orchestratoreTra, proveFinite, quesitiDi, richiestaScelta, schedaPer, schedeApribili, cartellaDi, scelteVive, serverDi, serverLetto, serverSceltoDa, testoAvviso, voceBarra, type FotoBot, type ParteCli } from './norma'
 import { EDIZIONE } from './edizione'
 import { impostazioniDa, NOME, type Impostazioni } from './opzioni'
 import type { Bersaglio, BotScelte, EsitoScelta, Prova, Quadro, SceltaInviata, ServerDiBot, ServerScelto } from './protocol'
@@ -54,6 +54,8 @@ const CHIAVE_BOT = 'scelte.bot'
  * un'impostazione del manifest, per lo stesso motivo del menu «Send choices to».
  */
 const CHIAVE_SERVER = 'server.scelto'
+/** Tutti i server abbinati, come li sceglie il menu. */
+const TUTTI_I_SERVER: ServerScelto = { via: '*', nome: '' }
 /** Come finisce, col registro condiviso, il motivo di un invio che forse è arrivato. */
 const FORSE_E_BASTA = 'Check the chat: the choice may have reached it. The Regia will not send it again for this question: if it is not there, answer there.'
 
@@ -225,7 +227,7 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
     // per la barra laterale. Si legge solo se `bot list` ne dà almeno uno; senza, fuori dalle case dei bot non si apre niente.
     try {
       const remoti = (cli.parte?.bot ?? []).filter((b) => b.server).map((b) => b.id)
-      fotoServer = remoti.length ? await leggiFotoDeiServer(dip, remoti, fotoServer, deposito) : []
+      fotoServer = remoti.length ? await leggiFotoDeiServer(dip, remoti, fotoServer, deposito, undefined, undefined, foto) : []
     } catch {
       // Il deposito di Orca non c'è o non si legge: restano le foto di prima, o le icone disegnate.
     }
@@ -361,9 +363,9 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
     return { invioScelte: q.invioScelte }
   }
 
-  /** La scelta del menu «Paired servers», letta una volta. Dove il menu non c'è, è sempre spenta. */
+  /** La scelta del menu «Paired servers», letta una volta. Dove il menu non c'è, si leggono tutti. */
   async function caricaServer(): Promise<ServerScelto | null> {
-    if (EDIZIONE.senzaServer) return null
+    if (EDIZIONE.tuttiIServer) return TUTTI_I_SERVER
     if (serverScelto !== undefined) return serverScelto
     try {
       serverScelto = serverSceltoDa(await orca.storage.get(CHIAVE_SERVER))
@@ -712,8 +714,11 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
     // Il server abbinato su cui sta la cosa da aprire; vuoto: questo computer.
     const server = typeof b?.server === 'string' ? b.server : ''
     if (server && !NOME_SERVER.test(server)) return nonTrovato
-    if (server && !serverLetto((await caricaServer())?.via, server)) return { aperto: false, motivo: `That is on the paired server “${server}”, which Regia is not reading (Paired servers).` }
+    // Un clic si serve anche se quel server non è tra quelli letti: costa un solo `worktree ps`, e solo adesso.
     const percorso = typeof b?.percorso === 'string' && b.percorso.length < 1024 ? (server ? b.percorso : espandi(b.percorso, dip.casa)) : null
+    // Un bot di un server di cui qui non si sa la casa: la si cerca, per nome, tra le cartelle del suo server.
+    const idBot = server && typeof b?.bot === 'string' && ID_BOT.test(b.bot) ? b.bot : ''
+    const nomeBot = idBot ? String((memoria.grezza?.bots ?? []).find((x: any) => String(x?.id) === idBot && serverDi(x)?.via === server)?.name ?? '') : ''
     if (terminale) {
       try {
         if ((await orca.host.call('terminal.focus', { terminalId: terminale })).focused) return { aperto: true, come: 'terminale' }
@@ -721,7 +726,7 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
         // Il terminale non c'è più o Orca non lo riconosce: si ripiega sulla scheda.
       }
     }
-    if (percorso) {
+    if (percorso || nomeBot) {
       if (!schedeApi.length) {
         try {
           schedeApi = ((await orca.host.call('workspace.list')).workspaces as any[]).map(daApi)
@@ -735,23 +740,35 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
       if (server) {
         const host = cli.parte?.server?.find((s) => s.via === server)?.host || `runtime:${server}`
         adatte = schedeApi.filter((s) => s.host === host)
-      } else if (!schedaPer(adatte, percorso, dip.casa) && quadro?.fonti.ufficioDa === 'api') {
+      } else if (percorso && !schedaPer(adatte, percorso, dip.casa) && quadro?.fonti.ufficioDa === 'api') {
         // Senza la CLI le voci vengono dall'elenco di Orca, che ha anche le schede dei server: quella è l'unica adatta.
         adatte = schedeApi
       }
       // `workspace.list` spesso elenca solo questo computer: l'id che `workspace.open` apre (`folder:<id>` per una cartella,
       // `<repo>::<percorso>` per un worktree git) di una scheda di un server abbinato sta nella riga di `worktree ps` di quel server.
-      const diQuelPosto = (memoria.grezza?.schede ?? []).filter((w: any) => (w?._server ?? '') === server)
-      let righe = schedeApribili(diQuelPosto)
-      let scheda = schedaPer(adatte, percorso, dip.casa) ?? schedaPer(righe, percorso, dip.casa)
-      // A freddo (dopo un riposo del worker, nessuna riga di quel server) si legge solo `worktree ps` di quel server, non un
-      // giro intero. Un server che non ha risposto da meno di un minuto non si richiede; uno già letto, anche senza id, aspetta il giro.
-      if (!scheda && server && !diQuelPosto.length) {
-        const lette = await leggiSchedeDi(dip, (await leggiImpostazioni()).orca, memoria, server)
-        if (lette) {
-          righe = schedeApribili(lette)
-          scheda = schedaPer(righe, percorso, dip.casa)
-        }
+      let grezze: any[] = (memoria.grezza?.schede ?? []).filter((w: any) => (w?._server ?? '') === server)
+      // A freddo (dopo un riposo del worker, o un server che non si sta leggendo: nessuna riga sua) si legge solo `worktree ps` di
+      // quel server, non un giro intero. Un server che non ha risposto da meno di un minuto non si richiede; uno già letto, anche senza id, aspetta il giro.
+      let lette = false
+      const leggi = async (): Promise<boolean> => {
+        lette = true
+        const righe = await leggiSchedeDi(dip, (await leggiImpostazioni()).orca, memoria, server)
+        if (righe) grezze = righe
+        return Boolean(righe)
+      }
+      // La casa di un bot di un server, per nome, tra le cartelle di quel server: da lì in poi è un percorso come gli altri.
+      let dove = percorso
+      if (!dove) {
+        if (!grezze.length && !(await leggi())) return { aperto: false, motivo: `The paired server “${server}” is not answering: nothing was opened.` }
+        const casa = grezze.find((w: any) => w?.repo === 'Bots' && typeof w.path === 'string' && w.path && (w.bot === nomeBot || w.displayName === nomeBot))
+        if (!casa) return nonTrovato
+        dove = String(casa.path)
+      }
+      let righe = schedeApribili(grezze)
+      let scheda = schedaPer(adatte, dove, dip.casa) ?? schedaPer(righe, dove, dip.casa)
+      if (!scheda && server && !grezze.length && !lette && (await leggi())) {
+        righe = schedeApribili(grezze)
+        scheda = schedaPer(righe, dove, dip.casa)
       }
       if (scheda) {
         try {
@@ -761,7 +778,7 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
           // Orca rifiuta un worktree git di un server abbinato con `selector_not_found`: si apre la casa del suo bot, o la
           // cartella genitore se è una di quel server. Ogni altro errore si dice com'è.
           const id = scheda.id
-          const riga = server && (e as { code?: unknown })?.code === 'selector_not_found' ? (righe.find((r) => r.id === id) ?? schedaPer(righe, percorso, dip.casa)) : undefined
+          const riga = server && (e as { code?: unknown })?.code === 'selector_not_found' ? (righe.find((r) => r.id === id) ?? schedaPer(righe, dove, dip.casa)) : undefined
           if (riga && !riga.cartella) {
             const cartella = cartellaDi(riga, righe)
             if (cartella) {
@@ -795,7 +812,7 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
   // Il menu «Send choices to» della Queue: quale bot riceve le scelte. Non manda niente.
   if (!EDIZIONE.scelteAllaCoda) orca.panels.handle('regia.botScelte', (chiesta) => sceglieBot(chiesta))
   // Il menu «Paired servers»: quali server abbinati leggere. Non manda niente.
-  if (!EDIZIONE.senzaServer) orca.panels.handle('regia.server', (chiesta) => sceglieServer(chiesta))
+  if (!EDIZIONE.tuttiIServer) orca.panels.handle('regia.server', (chiesta) => sceglieServer(chiesta))
   // L'immagine caricata di un bot. Il pannello dà solo l'id di un bot del quadro: si cerca tra le
   // foto già lette (dalle case dei bot, e per quelli dei server dall'app di Orca), e da qui non parte nessuna lettura di file.
   orca.panels.handle('regia.foto', async (chiesta) => {

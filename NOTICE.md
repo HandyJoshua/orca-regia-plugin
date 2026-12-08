@@ -27,3 +27,10 @@ their use does not mean that the owners sponsor, endorse or are affiliated with 
   Google licenses its brand features only after it approves a permission request, so the panel shows
   a plain triangle instead of the Gemini CLI icon:
   https://partnermarketinghub.withgoogle.com/brands/google/trademarks-and-terms/terms-and-conditions/
+
+## Third-party icons
+
+The mark next to a bot that lives on a paired Orca server (two shelves, each with a light) follows the
+"server" icon of Lucide, the icon set Orca itself uses for it. Lucide is licensed under the ISC License.
+Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT). All other
+copyright (c) for Lucide are held by Lucide Contributors 2022. https://lucide.dev/license

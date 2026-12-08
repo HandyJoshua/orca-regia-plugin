@@ -341,8 +341,10 @@ const TESTI = {
     every: 'every one',
     gone: (name) => `${name} (not found)`,
     old: 'not updated',
+    // The mark next to a bot or an agent that lives on a paired server.
+    livesOn: (name) => `On the paired server ${name}`,
     lastRead: (name) => `Server ${name} is not answering: this is the last data read from it`,
-    off: 'Off: only this computer is read. A bot that lives on a paired server shows with nothing about it.',
+    off: 'Off: only this computer is read. A bot that lives on a paired server shows with nothing about it; a click still opens its chat.',
     on: 'The bots of the servers picked are read from them, and what you click about one goes to its server.',
     hint: 'Which paired Orca servers to read next to this computer. Nothing is sent to any bot.',
     failed: (reason) => `The paired servers did not change: ${reason}`

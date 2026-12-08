@@ -947,19 +947,29 @@ export async function leggiBotDeiServer(dip: Dipendenze, mem: MemoriaDeposito, c
 /**
  * La foto profilo dei bot che vivono su un server abbinato, con la stessa regola di quelli di qui (vedi
  * leggiFoto): un'emoji non fa leggere altro, una mascotte si legge dall'app di Orca di questa macchina.
- * Un'immagine caricata (`upload:…`) sta nella casa del bot, sul suo computer, e qui non arriva: quel bot
- * resta con l'icona disegnata. `ids` sono i bot che `bot list` dà su un server: degli altri non esce niente.
+ * Un'immagine caricata (`upload:…`) sta nella casa del bot, sul suo computer, e da lì non arriva (né la CLI né
+ * l'API dei plugin la danno): si mostra solo se un bot di questo computer (`diQui`) ha lo stesso caricamento;
+ * altrimenti quel bot porta le sue iniziali. `ids` sono i bot che `bot list` dà su un server: degli altri non esce niente.
  * `prima`: le foto del giro prima, per non rileggere una mascotte che non è cambiata.
  */
-export async function leggiFotoDeiServer(dip: Dipendenze, ids: string[], prima: FotoBot[], mem: MemoriaDeposito, mascotte: readonly string[] = MASCOTTE_ORCA, cartella?: string): Promise<FotoBot[]> {
+export async function leggiFotoDeiServer(dip: Dipendenze, ids: string[], prima: FotoBot[], mem: MemoriaDeposito, mascotte: readonly string[] = MASCOTTE_ORCA, cartella?: string, diQui: FotoBot[] = []): Promise<FotoBot[]> {
   const voluti = new Map(ids.map((id) => [id.toLowerCase(), id]))
   const gia = new Map(prima.map((f) => [f.id, f.sua]))
+  // Le immagini caricate dei bot di questo computer, per l'id del caricamento (`upload:<id>`, nuovo a ogni caricamento).
+  const caricate = new Map<string, FotoSua>()
+  for (const f of diQui) {
+    const a = avatarDi(f.avatar)
+    if (a?.tipo === 'caricata' && f.sua && !caricate.has(a.chiave)) caricate.set(a.chiave, f.sua)
+  }
   const foto: FotoBot[] = []
   for (const b of await leggiBotDeiServer(dip, mem, cartella)) {
     const id = voluti.get(b.id)
     if (!id) continue
     const scelta = avatarDi(b.avatar)
-    const sua = scelta?.tipo === 'mascotte' && !EDIZIONE.mascotteNelPannello ? await leggiMascotta(dip, scelta.id, gia.get(id) ?? null, mascotte) : null
+    // Un'immagine caricata sta sul computer del bot. Arriva solo se qui c'è la stessa: un bot di questo computer con lo
+    // stesso caricamento (un bot spostato su un server porta con sé la sua casa, e l'id del caricamento con lei).
+    const sua =
+      scelta?.tipo === 'mascotte' && !EDIZIONE.mascotteNelPannello ? await leggiMascotta(dip, scelta.id, gia.get(id) ?? null, mascotte) : scelta?.tipo === 'caricata' ? (caricate.get(scelta.chiave) ?? null) : null
     foto.push({ id, nome: b.nome, casa: '', avatar: b.avatar, sua, remoto: true })
   }
   return foto

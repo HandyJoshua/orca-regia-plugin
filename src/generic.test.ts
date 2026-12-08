@@ -1501,7 +1501,7 @@ test('a click on something of a server opens it on that server, or opens nothing
   const lui = q.bot.find((b: any) => b.nome === 'Quill')
   const V = await import('../panel/viste.js')
   const bersaglio = V.chatDi(lui)
-  assert.deepEqual(bersaglio, { percorso: f.casa, terminale: null, server: 'hub' })
+  assert.deepEqual(bersaglio, { percorso: f.casa, terminale: null, server: 'hub', bot: QUILL })
   assert.ok(V.panoramica(q, NOW, {}).includes('&quot;server&quot;:&quot;hub&quot;'))
   assert.deepEqual(await a.worker.request('regia.apri', bersaglio), { aperto: true, come: 'scheda' })
   assert.deepEqual(a.host.callsOf('workspace.open').at(-1), { workspaceId: 'sul-server' })
@@ -1520,11 +1520,57 @@ test('a click on something of a server opens it on that server, or opens nothing
   assert.equal((await c.worker.request('regia.apri', { percorso: f.casa, terminale: null })).aperto, false)
   assert.equal(c.host.callsOf('workspace.open').length, 0)
   await c.worker.deactivate()
-  // Servers off, or a name that cannot be a server: nothing is opened.
+  // Servers off: the server is not read, but a click on its bot still opens it there. A name that cannot be a server opens nothing.
   const d = await monta2(workspaces, {})
-  await d.worker.request('regia.aggiorna')
-  for (const x of [bersaglio, { ...bersaglio, server: '--help' }]) assert.equal((await d.worker.request('regia.apri', x)).aperto, false)
+  const spento = await d.worker.request('regia.aggiorna')
+  assert.equal((await d.worker.request('regia.apri', { ...bersaglio, server: '--help' })).aperto, false)
   assert.equal(d.host.callsOf('workspace.open').length, 0)
+  // Nothing was read about it, so the panel sends the bot and no path: the worker asks that server for its tabs, once.
+  const fermo = spento.bot.find((b: any) => b.nome === 'Quill')
+  assert.deepEqual([fermo.sessione, fermo.casaPercorso], [null, undefined])
+  const alBot = V.chatDi(fermo)
+  assert.deepEqual(alBot, { percorso: null, terminale: null, server: 'hub', bot: QUILL })
+  assert.ok(V.panoramica(spento, NOW, {}).includes(`&quot;server&quot;:&quot;hub&quot;,&quot;bot&quot;:&quot;${QUILL}&quot;`))
+  const prima = f.lanci.filter((a) => a.includes('--environment')).length
+  assert.deepEqual(await d.worker.request('regia.apri', alBot), { aperto: true, come: 'scheda' })
+  assert.deepEqual(d.host.callsOf('workspace.open').at(-1), { workspaceId: 'sul-server' })
+  assert.deepEqual(f.lanci.filter((a) => a.includes('--environment')).slice(prima).map((a) => a.filter((x) => x !== '--json').join(' ')), ['worktree ps --limit 300 --environment hub'])
+  // A bot id that is not one, or a bot that server does not have, opens nothing.
+  for (const bot of ['../x', '99999999-9999-4999-8999-999999999999']) assert.equal((await d.worker.request('regia.apri', { ...alBot, bot })).aperto, false)
+  assert.equal(d.host.callsOf('workspace.open').length, 1)
+})
+
+test('the mark of a paired server sits next to every bot and agent that lives on one, and nowhere else', async () => {
+  const f = dueComputer()
+  const host = mockHost({ results: { 'workspace.list': { workspaces: [], truncated: false }, 'terminal.focus': { focused: false }, 'workspace.open': { opened: true }, 'commands.run': { ran: true }, 'notifications.show': { delivered: true }, 'statusBar.update': { ok: true } }, settings: {}, storage: letti('hub') })
+  const worker = await mountWorker({ default: (orca: any) => avvia(orca, f.dip), deactivate }, { host, events: ['agent.status.changed', 'workspace.changed', 'workspace.created', 'workspace.removed'], commands: ['show'] })
+  attivo = worker
+  const q = await checked(worker).request('regia.aggiorna')
+  const V = await import('../panel/viste.js')
+  const lui = q.bot.find((b: any) => b.nome === 'Quill'), unAltro = q.bot.find((b: any) => !b.server)
+  assert.ok(V.suServer(lui).includes('title="On the paired server hub"') && V.suServer(lui).includes('<svg'))
+  assert.equal(V.suServer(unAltro), '')
+  const segni = (html: string): number => html.split('class="su-server"').length - 1
+  // The Overview (its card in the diagram), its card among the bots, the Office as a list and as a map.
+  assert.ok(segni(V.panoramica(q, NOW, {})) >= 1)
+  assert.equal(segni(V.tabelle(q, NOW, {})), 1)
+  assert.ok(segni(V.ufficio(q, NOW, { lista: true })) >= 1)
+  assert.ok(V.ufficio(q, NOW, {}).includes('class="srv-m"'))
+  // With no bot on a server, the mark is nowhere.
+  f.stato.senzaBot = true
+  const senza = await checked(worker).request('regia.aggiorna')
+  for (const html of [V.panoramica(senza, NOW, {}), V.tabelle(senza, NOW, {})]) assert.equal(segni(html), 0)
+})
+
+test('a bot whose uploaded picture cannot be read shows its initials, not a random drawing', async () => {
+  const V = await import('../panel/viste.js')
+  assert.deepEqual(['Quill', 'Night Owl', 'atlas (hub)', 'Élan vital extra', '🦊', ''].map(V.inizialiDi), ['QU', 'NO', 'AT', 'ÉV', '', ''])
+  const b = { nome: 'Night Owl', casa: 'night-owl', fotoManca: true }
+  assert.equal(V.chiaveIcona(b), '·sigla:NO')
+  assert.ok(V.icona(V.chiaveIcona(b)).includes('<text class="sigla"') && V.icona(V.chiaveIcona(b)).includes('>NO</text>'))
+  // Readable, or with no letters to write: the icon as before.
+  assert.equal(V.chiaveIcona({ ...b, fotoManca: undefined }), 'night-owl')
+  assert.equal(V.chiaveIcona({ nome: '🦊', casa: '', fotoManca: true }), '🦊')
 })
 
 /** The server `hub` of `dueComputer` gives these rows to `worktree ps` (`casa`: its row for Quill's home); every command launched is kept. */
@@ -1571,7 +1617,7 @@ test('a server bot\'s chat opens by the id of its row in that server\'s `worktre
   assert.equal(lui.sessione, null)
   const V = await import('../panel/viste.js')
   const chat = V.chatDi(lui)
-  assert.deepEqual(chat, { percorso: f.casa, terminale: null, server: 'hub' })
+  assert.deepEqual(chat, { percorso: f.casa, terminale: null, server: 'hub', bot: QUILL })
   assert.deepEqual(await worker.request('regia.apri', chat), { aperto: true, come: 'scheda' })
   assert.deepEqual(aperti, [CASA_QUILL])
   // The round already read it: the click launches nothing.
@@ -1728,7 +1774,7 @@ test('when workspace.list omits paired-server tabs, a click opens the remote wor
   const lui = q.bot.find((b: any) => b.nome === 'Quill')
   const V = await import('../panel/viste.js')
   const bersaglio = V.chatDi(lui)
-  assert.deepEqual(bersaglio, { percorso: f.casa, terminale: null, server: 'hub' })
+  assert.deepEqual(bersaglio, { percorso: f.casa, terminale: null, server: 'hub', bot: QUILL })
   // Remote click falls back to the trusted worktreeId from `worktree ps --environment hub`, never 'qui'.
   assert.deepEqual(await worker.request('regia.apri', bersaglio), { aperto: true, come: 'scheda' })
   assert.deepEqual(host.callsOf('workspace.open').at(-1), { workspaceId: 'folder:remote-quill' })
@@ -2333,7 +2379,7 @@ test('an item that mentions a Create bot card gets a callout whose button opens 
   assert.ok(html.includes('Open Atlas in Orca ›'))
   assert.ok(!/already|orca_session_id/i.test(html))
   // The same target as the item's own link: the bot's home on its server, never a chat session.
-  const atlas = { percorso: '/home/demo-server/.orca/bots/atlas', terminale: null, server: 'hub' }
+  const atlas = { percorso: '/home/demo-server/.orca/bots/atlas', terminale: null, server: 'hub', bot: 'bot-atlas' }
   for (const classe of ['cb-apri', 'va collega']) {
     const tutti = bersagli(html, classe)
     assert.ok(tutti.length > 0, classe)
@@ -2359,7 +2405,15 @@ test('the callout of a bot whose home is not known says it goes to the bot\'s ca
     b.sessione = null
     delete b.casaPercorso
   }
-  const html = (await import('../panel/viste.js')).coda(q, NOW, {})
+  const V = await import('../panel/viste.js')
+  // On a paired server the home is not needed: the click carries the bot, and the worker finds its home there.
+  const suServer = V.coda(q, NOW, {})
+  assert.ok(suServer.includes('class="cb-apri" data-apri="{&quot;percorso&quot;:null,&quot;terminale&quot;:null,&quot;server&quot;:&quot;hub&quot;,&quot;bot&quot;:&quot;bot-atlas&quot;}" data-ripiego="bot:Atlas"'), suServer)
+  assert.ok(suServer.includes('Open Atlas in Orca'))
+  // On this computer there is nowhere to go but the bot's card.
+  for (const b of q.bot as any[]) delete b.server
+  for (const v of q.coda.voci as any[]) delete v.server
+  const html = V.coda(q, NOW, {})
   assert.ok(html.includes('class="crea-bot"'))
   assert.ok(html.includes('<button type="button" class="cb-apri" data-vai="bot:Atlas"'), html)
   assert.ok(html.includes('go to Atlas&#39;s card ›') && !html.includes('Open Atlas in Orca'))

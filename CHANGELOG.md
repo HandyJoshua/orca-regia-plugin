@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.9.3 — 2026-12-08
+
+It asks for the same capabilities and settings as 0.9.2, so updating needs no new approval.
+
+### New
+
+- **A server mark next to every bot and agent that lives on a paired Orca server**: the two shelves of the "server" icon Orca itself puts next to them. It is on the bot's card in the diagram, next to its name in the lists and cards, and on the corner of its avatar on the Office map; hovering says which server. With the mark there, a bot that shares its name with one of yours no longer carries the server's name in brackets.
+- **A bot of a paired server always opens with a click**, also while that server is off in the Paired servers menu. Until now the click answered that the server was not being read, or did nothing when the bot's home was not known. The panel now sends which bot it is, and the worker asks that server for its tabs once (`worktree ps`), finds the bot's home there and opens it. Reading the server stays off until you turn it on; a server that does not answer is said, and is left alone for a minute.
+- **The picture of a bot on a paired server.** A picture uploaded for a bot is a file on the computer the bot lives on, and neither Orca's CLI nor its plugin API hands it over, so those bots showed a drawing made from their name. Now, when a bot on this computer has the very same upload (a bot you moved to a server keeps it), that file is shown. Otherwise the bot shows its initials, like any bot whose uploaded picture cannot be read. Emoji and mascots work as before (#7).
+
+### Changed
+
+- **Lit wires in the diagram no longer redraw the page at every frame**, the Office's keys, bubbles and sub-agent dots moved to a layer above the map, and the spinner and the cursor animate without steps: the panel costs less to keep open.
+- With every paired server read, one that does not answer and has nothing on screen is no longer a red line in the header.
+
 ## 0.9.2 — 2026-12-05
 
 Thank you to the people who use Regia and sent these changes:

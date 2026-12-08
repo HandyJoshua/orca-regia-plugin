@@ -42,6 +42,42 @@ const ultimo = { vista: '', fonti: '', schede: '', piede: '', tabellone: '', pro
 const contiPrima = new Map()
 let timerAvviso = 0
 
+// L'HTML di ogni riquadro all'ultimo disegno, già letto dal browser: `rattoppa` lo confronta con quello nuovo.
+const modelli = new Map()
+function leggi(html) {
+  const t = document.createElement('template')
+  if (!t.content) return null
+  t.innerHTML = html
+  return t.content
+}
+/**
+ * Porta i figli di `vivo` (nella pagina) da `prima` a `dopo`, due letture dello stesso riquadro: dove i due
+ * modelli sono uguali il nodo vivo non si tocca (tiene quello che gli è stato messo dopo: le classi dei lampi,
+ * la foto caricata, un <details> aperto, un'animazione a metà); dove cambia un attributo o un testo si cambia
+ * quello; dove cambia la forma si sostituisce il pezzo. Falso se `vivo` non ha più i figli di `prima`: chi
+ * chiama riscrive tutto.
+ */
+function rattoppa(vivo, prima, dopo) {
+  const a = prima.childNodes, b = dopo.childNodes, v = vivo.childNodes
+  if (v.length !== a.length || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i], y = b[i], z = v[i]
+    if (x.isEqualNode(y)) continue
+    if (x.nodeName !== y.nodeName || z.nodeName !== x.nodeName) {
+      vivo.replaceChild(document.importNode(y, true), z)
+      continue
+    }
+    if (y.nodeType !== 1) {
+      z.nodeValue = y.nodeValue
+      continue
+    }
+    for (const { name, value } of y.attributes) if (x.getAttribute(name) !== value) z.setAttribute(name, value)
+    for (const { name } of x.attributes) if (!y.hasAttribute(name)) z.removeAttribute(name)
+    if (!rattoppa(z, x, y)) z.replaceChildren(...[...y.childNodes].map((n) => document.importNode(n, true)))
+  }
+  return true
+}
+
 function metti(el, html, chiave) {
   // Ridisegna solo se cambia: uno scorrimento o un fuoco non saltano a ogni giro.
   if (ultimo[chiave] === html) return
@@ -50,13 +86,37 @@ function metti(el, html, chiave) {
   // e il fuoco della tastiera, ritrovati per chiave.
   const scorsi = [...el.querySelectorAll('[data-scorre]')].map((r) => [r.dataset.scorre, r.scrollTop])
   const fuoco = el.contains(document.activeElement) ? document.activeElement.dataset.k : ''
-  el.innerHTML = html
+  // Si toccano solo i nodi cambiati: quelli uguali restano dove sono, con le loro animazioni in corso. Se il
+  // riquadro non è più quello dell'ultimo disegno (o il browser non ha <template>), si riscrive per intero.
+  const nuovo = leggi(html), vecchio = modelli.get(chiave)
+  if (!nuovo || !vecchio || !rattoppa(el, vecchio, nuovo)) el.innerHTML = html
+  if (nuovo) modelli.set(chiave, nuovo)
+  else modelli.delete(chiave)
   for (const [nome, alto] of scorsi) for (const r of el.querySelectorAll('[data-scorre]')) if (r.dataset.scorre === nome) r.scrollTop = alto
   if (fuoco) [...el.querySelectorAll('[data-k]')].find((x) => x.dataset.k === fuoco && x.getClientRects().length)?.focus({ preventScroll: true })
   if (chiave === 'vista') nascondiFumetto()
   // Una foto profilo che non si è caricata non viene ritentata a ogni giro: resta l'icona disegnata.
   for (const f of el.querySelectorAll('[data-foto]')) if (rotte.has(sorgente(f))) f.classList.add('rotta')
   vesti(el)
+  misura(el)
+}
+
+/**
+ * Le misure che viste.js scrive in `data-g` («x:12 y:40 l:230») diventano variabili del CSS (--x, --y, --l)
+ * sull'elemento: la pagina non ammette `style=` nell'HTML (style-src 'self'), ma da qui si può.
+ * Servono ai fili accesi del diagramma, che sono strisce HTML messe e girate dal CSS.
+ */
+const misurati = new WeakMap()
+function misura(el) {
+  for (const p of el.querySelectorAll('[data-g]')) {
+    const g = p.dataset.g
+    if (misurati.get(p) === g) continue
+    misurati.set(p, g)
+    for (const coppia of g.split(' ')) {
+      const [nome, valore] = coppia.split(':')
+      if (/^[a-z]+$/.test(nome) && /^-?[\d.]+$/.test(valore)) p.style.setProperty('--' + nome, valore)
+    }
+  }
 }
 
 // Foto profilo: se il file di una mascotte non si carica, al suo posto resta l'icona disegnata.
@@ -135,7 +195,11 @@ function disegna() {
     const prima = contiPrima.get(el.dataset.conta)
     contiPrima.set(el.dataset.conta, el.textContent)
     // Il numero è cambiato: una piccola animazione (il CSS la spegne con «riduci movimento»).
-    if (prima !== undefined && prima !== el.textContent && !fermo) el.classList.add(Number(el.textContent) > Number(prima) ? 'sale' : 'scende')
+    if (prima === undefined || prima === el.textContent || fermo) continue
+    // Il nodo può essere quello di prima, con la classe dell'ultima volta: si toglie e si rimette, così riparte.
+    el.classList.remove('sale', 'scende')
+    void el.offsetWidth
+    el.classList.add(Number(el.textContent) > Number(prima) ? 'sale' : 'scende')
   }
   metti($('vista'), VISTE[vista](senzaGuaste(quadro), ora, { ...scelte, nati: [...mosse.nati.keys()], spenti: [...mosse.spenti.keys()], usciti: mosse.usciti, entrati: [...mosse.entrati.keys()], partiti: mosse.partiti, passati: [...mosse.passati.keys()] }), 'vista')
   // La scheda della prova scelta sta sotto ogni vista: dal vivo finché gira, col registro quando è finita.
@@ -619,12 +683,17 @@ document.addEventListener('focusin', (evento) => {
 document.addEventListener('focusout', nascondiFumetto)
 addEventListener('scroll', nascondiFumetto, { passive: true })
 
-api.plugin.on('regia.cambiato', () => void carica())
-// «da 4 min», «tra 15 h»: si aggiornano da soli, senza nuove letture.
-setInterval(disegna, 30_000)
+// A pagina nascosta (un'altra scheda, la finestra ridotta a icona, lo schermo spento) non si legge e non si
+// disegna: un avviso di dati nuovi resta segnato, e al ritorno si richiede il quadro una volta.
+let nascosta = document.visibilityState === 'hidden'
+let arretrato = false
+api.plugin.on('regia.cambiato', () => {
+  if (nascosta) arretrato = true
+  else void carica()
+})
 
-// Come nella prova 2: l'orologio in fondo, e il segno di chi lavora che gira (/ - \ |).
-// Con prefers-reduced-motion il segno resta fermo.
+// Come nella prova 2: l'orologio in fondo. Il segno di chi lavora che gira (/ - \ |) lo fa il CSS (`.gira`), e
+// con prefers-reduced-motion resta fermo.
 // Il conto alla rovescia della cache scende ogni secondo; a zero la riga si ridisegna («fredda»).
 // Con prefers-reduced-motion i numeri non scorrono: si aggiornano quando si ridisegna la vista.
 const orologio = () => {
@@ -641,17 +710,32 @@ const orologio = () => {
   }
   if (scaduta) disegna()
 }
-orologio()
-setInterval(orologio, 1000)
-const GIRO = ['/', '-', '\\', '|']
-let tic = 0
-{
-  setInterval(() => {
-    if (fermo) return
-    const g = GIRO[++tic % 4]
-    for (const el of document.querySelectorAll('.gira')) el.textContent = g
-  }, 140)
+// I due timer della pagina: l'orologio, e ogni mezzo minuto un ridisegno («da 4 min», «tra 15 h» si aggiornano
+// da soli, senza nuove letture). Girano solo a pagina visibile.
+let timer = []
+function avviaTimer() {
+  fermaTimer()
+  timer = [setInterval(orologio, 1000), setInterval(disegna, 30_000)]
 }
+function fermaTimer() {
+  for (const t of timer) clearInterval(t)
+  timer = []
+}
+function cambiaVisibilita() {
+  nascosta = document.visibilityState === 'hidden'
+  document.documentElement.classList.toggle('nascosta', nascosta)
+  if (nascosta) return fermaTimer()
+  avviaTimer()
+  orologio()
+  if (arretrato) {
+    arretrato = false
+    void carica()
+  } else disegna()
+}
+document.addEventListener('visibilitychange', cambiaVisibilita)
+orologio()
+if (!nascosta) avviaTimer()
+document.documentElement.classList.toggle('nascosta', nascosta)
 
 // Le corsie richiuse l'ultima volta.
 try {

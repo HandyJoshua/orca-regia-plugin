@@ -104,6 +104,8 @@ export type Bot = {
    * `intera`: è una figura su fondo trasparente, va mostrata tutta e non ritagliata.
    */
   fotoSua: { impronta: string; intera: boolean } | null
+  /** In Orca ha un'immagine caricata che da qui non si può leggere (sta su un altro computer, o il file manca): porta le iniziali. */
+  fotoManca?: true
   inPausa: boolean
   /** Il tipo di agente del bot, in parole («Claude Code»). Vuoto: non si sa. */
   agente: string
@@ -236,8 +238,11 @@ export type Messaggio = {
   quando: number | null
 }
 
-/** Dove porta un clic: una cartella di lavoro e, se c'è, il terminale dell'agente. */
-export type Bersaglio = { percorso: string | null; terminale: string | null; server?: string }
+/**
+ * Dove porta un clic: una cartella di lavoro e, se c'è, il terminale dell'agente. `server`: sta su quel server abbinato.
+ * `bot`: l'id di un bot di quel server di cui qui non si sa la casa; la cerca il worker, tra le cartelle del server.
+ */
+export type Bersaglio = { percorso: string | null; terminale: string | null; server?: string; bot?: string }
 
 export type Attesa = {
   /** Stabile finché la stessa cosa aspetta: serve a non ripetere l'avviso. */

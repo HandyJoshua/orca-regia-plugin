@@ -86,7 +86,7 @@ export type Edizione = {
   oggettoScelta?: (numero: number) => string
   corpoScelta?: (x: { numero: number; titolo: string; chiede: string; indice: number; quante: number; lettera: string; etichetta: string; multi: boolean; ora: string }) => string
   scelteAllaCoda?: boolean
-  senzaServer?: boolean
+  tuttiIServer?: boolean
   mascotteNelPannello?: boolean
   firme?: readonly { inizio: string; nome: string }[]
   testi?: { ferma: string; fermaBreve: string; nonAggiornati: string; riavvia: string; nessuna: string }

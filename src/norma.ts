@@ -376,9 +376,11 @@ export const emojiDi = (avatar: unknown): string | null => {
  * La faccia di un bot nel quadro, da quello che dice il suo bot.json: la mascotte, l'emoji o l'immagine
  * caricata. Una sola delle tre, come in Orca; nessuna: resta l'icona ricavata dal nome.
  */
-export const facciaDi = (f: FotoBot | null): { foto: string | null; emoji: string | null; fotoSua: { impronta: string; intera: boolean } | null } => {
+export const facciaDi = (f: FotoBot | null): { foto: string | null; emoji: string | null; fotoSua: { impronta: string; intera: boolean } | null; fotoManca?: true } => {
   const a = avatarDi(f?.avatar)
   return {
+    // Un'immagine caricata che qui non è arrivata: il pannello scrive le iniziali, non un disegno a caso.
+    ...(a?.tipo === 'caricata' && !f?.sua ? { fotoManca: true as const } : {}),
     // Una mascotte letta dall'Orca di questa macchina si mostra come un'immagine sua; se non si è potuta
     // leggere resta solo il suo id, e il pannello disegna l'icona.
     foto: a?.tipo === 'mascotte' && (EDIZIONE.mascotteNelPannello || !f?.sua) ? a.id : null,
@@ -1576,7 +1578,7 @@ export function componi(x: Ingressi): Quadro {
     fermo: Boolean(x.fermo),
     ...(x.sandbox ? { sandbox: { prove: x.sandbox.prove } } : {}),
     fonti: {
-      cli: { ok: Boolean(cli) && !x.cli.errore, quando: x.cli.quando, errore: x.cli.errore, ...(cli?.parziale && !x.cli.errore ? { parziale: cli.parziale } : {}), ...(cli?.server?.length && !EDIZIONE.senzaServer ? { server: cli.server.map(({ via, nome, letto, ok }) => ({ via, nome, letto, ok })) } : {}) },
+      cli: { ok: Boolean(cli) && !x.cli.errore, quando: x.cli.quando, errore: x.cli.errore, ...(cli?.parziale && !x.cli.errore ? { parziale: cli.parziale } : {}), ...(cli?.server?.length ? { server: cli.server.map(({ via, nome, letto, ok }) => ({ via, nome, letto, ok })) } : {}) },
       motore: { ok: motoreVivo, aggiornato: motore?.aggiornato ?? null, errore: x.motore.errore, spento: Boolean(x.motoreSpento), ...(agenti.some((a) => a.vecchio !== undefined) ? { ultimi: true } : {}) },
       ufficioDa,
       incrociDisponibili: ufficioDa === 'motore' && motoreVivo
