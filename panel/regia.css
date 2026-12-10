@@ -377,9 +377,10 @@ h2 small.num { margin-left: auto; color: var(--testo); font-weight: 600; font-si
 .mosso.v2 { --passo: 0.55s; --giro: 2s; --alone: 6.5; }
 .mosso.v3 { --passo: 0.36s; --giro: 1.5s; --alone: 8; }
 /* La striscia di un tratto dritto: parte da (--x, --y), è lunga --l e girata di --a gradi; è alta quanto il
-   trattino più il bagliore sopra e sotto, e ritaglia quello che ci scorre dentro. */
-.pezzo { --alta: calc(var(--tr) + 2 * var(--alone)); position: absolute; left: calc(var(--x) * var(--u)); top: calc((var(--y) - var(--alta) / 2) * var(--u)); width: calc(var(--l) * var(--u)); height: calc(var(--alta) * var(--u)); transform-origin: 0 50%; transform: rotate(calc(var(--a) * 1deg)); overflow: hidden; }
-.pezzo > i { position: absolute; top: 0; bottom: 0; }
+   trattino più il bagliore sopra e sotto, e ritaglia quello che ci scorre dentro. Solo gli <i> dei fili: nelle
+   schede dei bot «pezzo» è anche ogni riga di «now» (uno <span>), che deve restare dov'è. */
+i.pezzo { --alta: calc(var(--tr) + 2 * var(--alone)); position: absolute; left: calc(var(--x) * var(--u)); top: calc((var(--y) - var(--alta) / 2) * var(--u)); width: calc(var(--l) * var(--u)); height: calc(var(--alta) * var(--u)); transform-origin: 0 50%; transform: rotate(calc(var(--a) * 1deg)); overflow: hidden; }
+i.pezzo > i { position: absolute; top: 0; bottom: 0; }
 /* I trattini (7 pieni, 5 vuoti), ognuno col suo bagliore; --o è dove riprendono dopo i tratti prima. */
 .trattini {
   left: calc((0 - var(--per) - var(--o)) * var(--u)); right: calc(-1 * var(--per) * var(--u));
@@ -1117,3 +1118,17 @@ button.fin:hover { background: var(--pan2); }
 .nodo .ctx-n .metro { fill: none; stroke: var(--k); stroke-width: 2; stroke-linecap: square; stroke-linejoin: miter; }
 .nodo .ctx-n .pct { font: 600 8.5px var(--mono); fill: var(--k); font-variant-numeric: tabular-nums; }
 .nodo .ctx-n.vecchio { opacity: 0.55; }
+
+/* Due stati insieme: chi ha qualcosa che aspetta una risposta e intanto lavora. Resta ambra (aspetta te), e il
+   lavoro si vede in blu: una parola in più («working») e un bordo blu a sinistra, dritto come le foto quadrate.
+   Nell'Office è alla scrivania, coi tasti che battono e lo schermo acceso, e ha la nuvoletta col punto di domanda. */
+.stati { display: inline-flex; gap: 2px 10px; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
+.bot-riga .stati .stato { margin-left: 0; }
+.due-stati { display: inline-flex; gap: 0 9px; flex-wrap: wrap; }
+.due-stati .segno { color: inherit; }
+.box.acceso.anche-lavoro { box-shadow: 4px 0 0 0 var(--blu) inset, 0 0 0 1px var(--c, var(--menta)) inset, 0 0 18px -4px var(--c, var(--menta)); }
+.carta.anche-lavoro, .carta.viva.anche-lavoro { box-shadow: 4px 0 0 0 var(--blu) inset, 0 0 0 1px var(--c) inset, 0 0 20px -5px var(--c); }
+.nodo rect.anche-l, .nodo.acceso rect.anche-l { fill: var(--blu); stroke: none; filter: none; pointer-events: none; }
+.nodo .ruolo.anche, .nodo.acceso .ruolo.anche { fill: var(--blu); font-weight: 600; }
+.avatar.anche-lavoro .schermo { fill: var(--blu); filter: drop-shadow(0 0 3px var(--blu)); }
+.pip-l.anche-l { box-shadow: -3px 0 0 var(--blu); margin-left: 3px; }

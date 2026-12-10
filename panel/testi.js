@@ -54,6 +54,9 @@ const TESTI = {
     working: 'working',
     waitingOnYou: 'waiting on you',
     forYou: 'for you',
+    // Two states at once: who has something waiting on you and is working meanwhile.
+    both: (lavora, aspetta) => `${lavora} · ${aspetta}`,
+    subAgentsBusy: 'sub-agents busy',
     done: 'done',
     error: 'error',
     idle: 'idle',
@@ -235,7 +238,7 @@ const TESTI = {
       agentStarted: 'agent started by a bot',
       subAgent: 'sub-agent'
     },
-    help: (nota) => `Click a bot for its chat, a worker for its terminal, the Office for its view. Hover for the numbers: ${nota}the filled number at its top left counts the agents it started that are active now (working, waiting or failed). The small nodes hanging under a bot are those agents: they pulse while working and fade when done. Dashes flow toward whoever receives the work; on a quiet wire the small square marks the receiver.`,
+    help: (nota) => `Click a bot for its chat, a worker for its terminal, the Office for its view. Hover for the numbers: ${nota}the filled number at its top left counts the agents it started that are active now (working, waiting or failed). The small nodes hanging under a bot are those agents: they pulse while working and fade when done. A bot that has something waiting on you and is working meanwhile says both, with a blue edge on its amber card. Dashes flow toward whoever receives the work; on a quiet wire the small square marks the receiver.`,
     helpMsg: (lead) => `«N msg» at a bot's top right counts today's messages with ${lead}; `
   },
 
@@ -439,9 +442,9 @@ const TESTI = {
     howToShow: 'How to show the office',
     map: 'map',
     list: 'list',
-    legend: { working: 'at a desk, typing: working', waiting: '? waiting on you', error: '! error', couch: 'on the couch: idle or done', messages: 'messages' },
+    legend: { working: 'at a desk, typing: working', waiting: '? waiting on you', both: 'typing with a ?: working and waiting on you', error: '! error', couch: 'on the couch: idle or done', messages: 'messages' },
     clickAvatar: 'Click an avatar to see what it is doing and open its chat or terminal.',
-    mapHelp: 'One room per project. Who is working sits at a desk and types; who is waiting on you has a question mark; the others rest on the couch at the bottom of the room. New workers walk in and leave when they are gone. A light travels between a bot and the agents it is talking to.',
+    mapHelp: 'One room per project. Who is working sits at a desk and types; who is waiting on you has a question mark; who is doing both types with a question mark; the others rest on the couch at the bottom of the room. New workers walk in and leave when they are gone. A light travels between a bot and the agents it is talking to.',
     avatarAria: (nome, tipo, stato, stanza) => `${nome}, ${tipo}, ${stato}, in ${stanza}`,
     msgActive: (x) => `${x} today, active in the last 15 minutes`,
     mapAria: (stanze, agenti) => `Office map: ${stanze}, ${agenti}. Avatars can be clicked.`,

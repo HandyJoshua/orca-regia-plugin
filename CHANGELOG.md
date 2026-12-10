@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.9.4 — 2026-12-10
+
+It asks for the same capabilities and settings as 0.9.3, so updating needs no new approval.
+
+### New
+
+- **Working and waiting on you, both at once.** A bot with an item in Needs you used to say only "1 waiting on you", also while its chat had a turn in progress or one of its agents was working: the work was hidden behind the question. Now it says both, "working · 1 waiting on you" (or "workers busy · 1 waiting on you"). In the diagram its card stays amber, with "working" in blue above the count and a straight blue edge on the left; on its card in the lists the two states stand side by side, each with its mark; on the Office map its avatar sits at the desk and types, with the question mark above it. The same goes for an agent that waits on you in its terminal while its sub-agents are busy. Who only waits looks as before.
+
+### Changed
+
+- **A handoff in progress counts as work.** A bot whose worker is still on a handoff says "workers busy" also when that worker runs in a folder that is not one of the bot's workspaces, where only the handoff tells. It used to say "listening", or only "1 waiting on you".
+
+### Fixed
+
+- **The "now" row of a bot's card no longer runs into the rows below it.** Since 0.9.3 its lines (what the bot is answering, the worker it follows, the last request) were stacked on top of each other and over "items", because the rule that places the lit wires of the diagram also caught them.
+
 ## 0.9.3 — 2026-12-08
 
 It asks for the same capabilities and settings as 0.9.2, so updating needs no new approval.
